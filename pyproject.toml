@@ -114,33 +114,44 @@ fix = true
 
 [tool.ruff.lint]
 ignore = ["D203", "D212", "D107", "PLR0913"]
+# Keep this list in alphabetical order.
 select = [
-  "E", # Pycodestyle Error
-  "F", # Pyflakes
-  "W", # Pycodestyle Warning
-  "C90", # mccabe
-  "I", # isort
-  "D", # Pydocstyle
-  "YTT", # flake8-2020
-  "ANN", # flake8-annotations
-  "S", # flake8-bandit
-  "BLE", # flake8-blind-except
-  "B", # flake8-bugbear
   "A", # flake8-builtins
-  "C4", # flake8-comprehensions 
+  "ANN", # flake8-annotations
+  "ASYNC", # flake8-async
+  "B", # flake8-bugbear
+  "BLE", # flake8-blind-except
+  "C4", # flake8-comprehensions
+  "C90", # mccabe
+  "D", # Pydocstyle
+  "E", # Pycodestyle Error
   "EM", # flake8-errmsg
-  "ISC", # flake8-implicit-str-concat
+  "F", # Pyflakes
+  "FLY", # flake8-f-strings
+  "FURB", # refurb
+  "G", # flake8-logging-format
+  "I", # isort
   "ICN", # flake8-import-conventions
-  "PT", # flake8-pytest-style
-  "RET", # flake8-return
-  "SIM", # flake8-simplify
+  "INT", # flake8-gettext
+  "ISC", # flake8-implicit-str-concat
+  "PGH", # pygrep-hooks
   "PLC", # pylint
   "PLE", # pylint
   "PLR", # pylint
   "PLW", # pylint
   "PIE", # flake8-pie
+  "PT", # flake8-pytest-style
+  "RET", # flake8-return
+  "RSE", # flake8-raise
   "RUF", # ruff specific
+  "S", # flake8-bandit
+  "SIM", # flake8-simplify
+  "SLOT", # flake8-slots
+  "T10", # flake8-debugger
+  "TRY", # tryceratops
   "UP", # pyupdate
+  "W", # Pycodestyle Warning
+  "YTT", # flake8-2020
 ]
 unfixable = ["F401"]
 

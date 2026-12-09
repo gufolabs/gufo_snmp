@@ -125,7 +125,7 @@ class SnmpSession:
                 user = User.default()
             self._sock = SnmpV3ClientSocket(
                 format_sock_addr(addr, port),
-                engine_id if engine_id else b"",
+                engine_id or b"",
                 user.name,
                 user.get_auth_alg(),
                 user.get_auth_key(),
