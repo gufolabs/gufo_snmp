@@ -108,12 +108,12 @@ jobs:
         uses: actions/setup-python@v6
 
       - name: Install cibuildwheel
-        run: python -m pip install cibuildwheel==3.1.4
+        run: python -m pip install cibuildwheel==4.3.5
 
       - name: Build wheels
         run: python -m cibuildwheel --output-dir wheelhouse
         env:
-          CIBW_BUILD: "cp39-macosx_arm64 cp310-macosx_arm64 cp311-macosx_arm64 cp312-macosx_arm64 cp313-macosx_arm64"
+          CIBW_BUILD: "cp311-macosx_arm64 cp312-macosx_arm64 cp313-macosx_arm64 cp314-macosx_arm64 cp315-macosx_arm64"
           CIBW_ARCHS_MACOS: arm64
           CIBW_TEST_REQUIRES: pytest
           CIBW_BEFORE_TEST: "pip install -e {project}[test]"
