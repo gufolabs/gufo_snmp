@@ -144,7 +144,8 @@ use `run-dev` as the wrapper.
 - Google-style docstrings (ruff lints pydocstyle.google)
 - Both mypy strict mode and ruff type linting enabled
 - Double-quote string convention (ruff flake8-quotes.docstring-quotes = "double")
-- All modules use Gufo Labs copyright headers
+- Every Python/Rust file starts with a banner header: `Gufo SNMP: <what>` + `Copyright (C) 2023-26, Gufo Labs`.
+- **Copyright year:** When modifying a module, update the copyright year in its header (e.g., `# Copyright (C) 2023-26, Gufo Labs`) to the current year, if it has not already been updated for this year.
 - Rust edition: 2024
 
 ## Things to watch for (potential issues)
