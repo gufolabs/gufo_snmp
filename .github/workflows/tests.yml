@@ -52,7 +52,7 @@ jobs:
         run: ruff format --check examples/ src/ tests/
 
       - name: Check ruff
-        run: ruff check -q examples/ src/ tests/
+        run: ruff check --no-fix -q examples/ src/ tests/
 
       - name: Check Mypy
         run: mypy src/
