@@ -12,9 +12,17 @@ To see unreleased changes, please see the [CHANGELOG on the main branch guide](h
 
 ## [Unreleased]
 
+### Added
+
+* Python 3.15 support.
+
 ### Changed
 
 * Bumped Rust to 1.100.1.
+
+### Removed
+
+* Python 3.10 support.
 
 ## 0.13.0 - 2026-09-22
 

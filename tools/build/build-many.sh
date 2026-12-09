@@ -2,7 +2,7 @@
 # ------------------------------------------------------------------------
 # Build wheel in the manylinux
 # Usage:
-# ./tools/build/build-many 3.10 3.11 3.12 3.13 3.14
+# ./tools/build/build-many 3.11 3.12 3.13 3.14 3.15
 # expects RUST_VERSION and RUST_ARCH
 # ------------------------------------------------------------------------
 # Copyright (C) 2022-25, Gufo Labs
@@ -88,11 +88,11 @@ do
     header "Building for Python $1"
     # Convert version to ABI
     case "$1" in
-        3.10) ABI=cp310-cp310 ;;
         3.11) ABI=cp311-cp311 ;;
         3.12) ABI=cp312-cp312 ;;
         3.13) ABI=cp313-cp313 ;;
         3.14) ABI=cp314-cp314 ;;
+        3.15) ABI=cp315-cp315 ;;
         *)
             echo "Unknown Python version $1"
             exit 2
