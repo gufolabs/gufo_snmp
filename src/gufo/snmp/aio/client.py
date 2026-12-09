@@ -9,7 +9,6 @@
 
 # Python modules
 from asyncio import Future, get_running_loop, wait_for
-from asyncio import TimeoutError as AIOTimeoutError
 from collections.abc import AsyncIterator, Callable, Iterable
 from types import TracebackType
 from typing import TypeVar
@@ -219,8 +218,6 @@ class SnmpSession:
                 return receiver()
             except BlockingIOError:
                 continue
-            except AIOTimeoutError as e:
-                raise TimeoutError from e  # Remap the error
             finally:
                 loop.remove_reader(self._fd)
 
