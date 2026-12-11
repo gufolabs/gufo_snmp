@@ -1,21 +1,24 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: SnmpV3ClientSocket
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
-use super::snmpsocket::SnmpSocket;
+use super::{
+    snmpsocket::{with_buf, SnmpSocket},
+    udp::{get_socket, recv_socket},
+};
 use crate::{
     auth::{AuthKey, SnmpAuth},
     ber::BerEncoder,
     buf::Buffer,
-    error::SnmpResult,
+    error::SnmpError,
     privacy::{PrivKey, SnmpPriv},
     reqid::RequestId,
     snmp::{
         msg::v3::{MsgData, ScopedPdu, SnmpV3Message, UsmParameters},
-        op::{GetIter, OpGet, OpGetBulk, OpGetMany, OpGetNext, OpRefresh},
+        op::{GetIter, OpGet, OpGetBulk, OpGetMany, OpGetNext, OpRefresh, PyOp},
         pdu::SnmpPdu,
     },
 };
@@ -28,6 +31,7 @@ use std::os::fd::AsRawFd;
 #[pyclass]
 pub struct SnmpV3ClientSocket {
     io: Socket,
+    buf: Buffer,
     engine_id: Vec<u8>,
     engine_boots: i64,
     engine_time: i64,
@@ -71,7 +75,8 @@ impl SnmpV3ClientSocket {
         }
         //
         Ok(Self {
-            io: Self::get_socket(addr, tos, send_buffer_size, recv_buffer_size, timeout_ns)?,
+            io: get_socket(addr, tos, send_buffer_size, recv_buffer_size, timeout_ns)?,
+            buf: Buffer::default(),
             engine_id,
             engine_boots: 0,
             engine_time: 0,
@@ -189,81 +194,121 @@ impl SnmpV3ClientSocket {
 }
 
 impl SnmpSocket for SnmpV3ClientSocket {
-    type Message<'a> = SnmpV3Message<'a>;
-
-    fn get_io(&mut self) -> &mut Socket {
-        &mut self.io
-    }
-
     fn get_request_id(&mut self) -> &mut RequestId {
         &mut self.request_id
     }
 
-    fn push_pdu(&mut self, pdu: SnmpPdu, buf: &mut Buffer) -> SnmpResult<()> {
-        //
-        let flag_priv = self.priv_key.has_priv();
-        let scoped_pdu = ScopedPdu {
-            engine_id: &self.engine_id,
-            pdu,
-        };
-        let (privacy_params, data) = if flag_priv {
-            // Encrypted
-            let (enc_data, privacy_params) = self.priv_key.encrypt(
-                &scoped_pdu,
-                self.engine_boots as u32,
-                self.engine_time as u32,
-            )?;
-            (privacy_params, MsgData::Encrypted(enc_data))
-        } else {
-            (EMPTY.as_ref(), MsgData::Plaintext(scoped_pdu))
-        };
-        // Prepare message
-        let msg = SnmpV3Message {
-            msg_id: self.msg_id.get_next(),
-            flag_auth: self.auth_key.has_auth(),
-            flag_priv,
-            flag_report: true, // Some crazy boxes answer incorrectly if not set
-            usm: UsmParameters {
-                engine_id: &self.engine_id,
-                engine_boots: self.engine_boots,
-                engine_time: self.engine_time,
-                user_name: self.user_name.as_ref(),
-                auth_params: self.auth_key.placeholder(),
-                privacy_params,
-            },
-            data,
-        };
-        // Serialize BER to buffer
-        msg.push_ber(buf)?;
-        // Apply auth
-        let offset = buf.get_bookmark();
-        self.auth_key.sign(buf.data_mut(), offset)
+    fn _send_inner(&mut self, pdu: SnmpPdu) -> PyResult<()> {
+        let Self {
+            io,
+            buf,
+            engine_id,
+            engine_boots,
+            engine_time,
+            user_name,
+            auth_key,
+            priv_key,
+            msg_id,
+            ..
+        } = self;
+        with_buf(buf, |buf| -> PyResult<()> {
+            let flag_priv = priv_key.has_priv();
+            let scoped_pdu = ScopedPdu {
+                engine_id,
+                pdu,
+            };
+            let (privacy_params, data) = if flag_priv {
+                // Encrypted
+                let (enc_data, privacy_params) = priv_key.encrypt(
+                    &scoped_pdu,
+                    *engine_boots as u32,
+                    *engine_time as u32,
+                )?;
+                (privacy_params, MsgData::Encrypted(enc_data))
+            } else {
+                (EMPTY.as_ref(), MsgData::Plaintext(scoped_pdu))
+            };
+            // Prepare message
+            let msg = SnmpV3Message {
+                msg_id: msg_id.get_next(),
+                flag_auth: auth_key.has_auth(),
+                flag_priv,
+                flag_report: true, // Some crazy boxes answer incorrectly if not set
+                usm: UsmParameters {
+                    engine_id,
+                    engine_boots: *engine_boots,
+                    engine_time: *engine_time,
+                    user_name: user_name.as_ref(),
+                    auth_params: auth_key.placeholder(),
+                    privacy_params,
+                },
+                data,
+            };
+            // Serialize BER to buffer
+            msg.push_ber(buf)?;
+            // Apply auth
+            let offset = buf.get_bookmark();
+            auth_key.sign(buf.data_mut(), offset)?;
+            // Send message
+            io.send(buf.data())
+                .map_err(|e| SnmpError::SocketError(e.to_string()))?;
+            Ok(())
+        })
     }
 
-    fn unwrap_pdu<'a>(&'a mut self, msg: Self::Message<'a>) -> Option<SnmpPdu<'a>> {
-        // Get and decode scoped pdu
-        let data = match msg.data {
-            MsgData::Plaintext(x) => x,
-            MsgData::Encrypted(x) => match self.priv_key.decrypt(x, &msg.usm) {
-                Ok(x) => x,
-                Err(_) => return None, // Failed to decrypt
-            },
-        };
-        // Global header check
-        if !(self.user_name.as_bytes() == msg.usm.user_name
-            && (self.engine_id.is_empty() || msg.usm.engine_id == self.engine_id)
-            && self.msg_id.check(msg.msg_id)
-            && data.pdu.check(&self.request_id))
-        {
-            return None;
-        }
-        // Update engine parameters
-        self.engine_boots = msg.usm.engine_boots;
-        self.engine_time = msg.usm.engine_time;
-        if self.engine_id.is_empty() {
-            // Auto-detect engine id
-            self.engine_id.extend_from_slice(msg.usm.engine_id);
-        }
-        Some(data.pdu)
+    fn _recv_inner<'a, T, V>(
+        &mut self,
+        iter: Option<&mut GetIter>,
+    ) -> PyResult<Py<PyAny>>
+    where
+        T: PyOp<'a, V>,
+        V: 'a,
+    {
+        let Self {
+            io,
+            buf,
+            engine_id,
+            engine_boots,
+            engine_time,
+            user_name,
+            priv_key,
+            msg_id,
+            request_id,
+            ..
+        } = self;
+        // We can catch unwanted replies, so loop until
+        // the reply matches
+        with_buf(buf, |buf| -> PyResult<Py<PyAny>> {
+            loop {
+                let data = recv_socket(io, buf)?;
+                // Decode message
+                let msg = SnmpV3Message::try_from(data)?;
+                // Get and decode scoped pdu
+                let scoped = match msg.data {
+                    MsgData::Plaintext(x) => x,
+                    MsgData::Encrypted(x) => match priv_key.decrypt(x, &msg.usm) {
+                        Ok(x) => x,
+                        Err(_) => continue, // Failed to decrypt
+                    },
+                };
+                // Global header check
+                if !(user_name.as_bytes() == msg.usm.user_name
+                    && (engine_id.is_empty() || msg.usm.engine_id == engine_id.as_slice())
+                    && msg_id.check(msg.msg_id)
+                    && scoped.pdu.check(request_id))
+                {
+                    continue;
+                }
+                // Update engine parameters
+                *engine_boots = msg.usm.engine_boots;
+                *engine_time = msg.usm.engine_time;
+                if engine_id.is_empty() {
+                    // Auto-detect engine id
+                    engine_id.extend_from_slice(msg.usm.engine_id);
+                }
+                // Convert to Python while the buffer is live
+                return Python::attach(|py| T::to_python(&scoped.pdu, iter, py).map(Into::into));
+            }
+        })
     }
 }

@@ -1,19 +1,22 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: SnmpV2cClientSocket
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
-use super::snmpsocket::SnmpSocket;
+use super::{
+    snmpsocket::{with_buf, SnmpSocket},
+    udp::{get_socket, recv_socket},
+};
 use crate::{
     ber::BerEncoder,
     buf::Buffer,
-    error::SnmpResult,
+    error::SnmpError,
     reqid::RequestId,
     snmp::{
         msg::SnmpV2cMessage,
-        op::{GetIter, OpGet, OpGetBulk, OpGetMany, OpGetNext},
+        op::{GetIter, OpGet, OpGetBulk, OpGetMany, OpGetNext, PyOp},
         pdu::SnmpPdu,
     },
 };
@@ -25,12 +28,14 @@ use std::os::fd::AsRawFd;
 #[pyclass]
 pub struct SnmpV2cClientSocket {
     io: Socket,
+    buf: Buffer,
     community: String,
     request_id: RequestId,
 }
 
 #[pymethods]
 impl SnmpV2cClientSocket {
+    /// Python constructor
     #[new]
     fn new(
         addr: String,
@@ -41,7 +46,8 @@ impl SnmpV2cClientSocket {
         timeout_ns: u64,
     ) -> PyResult<Self> {
         Ok(Self {
-            io: Self::get_socket(addr, tos, send_buffer_size, recv_buffer_size, timeout_ns)?,
+            io: get_socket(addr, tos, send_buffer_size, recv_buffer_size, timeout_ns)?,
+            buf: Buffer::default(),
             community,
             request_id: RequestId::default(),
         })
@@ -111,34 +117,47 @@ impl SnmpV2cClientSocket {
 }
 
 impl SnmpSocket for SnmpV2cClientSocket {
-    type Message<'a> = SnmpV2cMessage<'a>;
-
-    fn get_io(&mut self) -> &mut Socket {
-        &mut self.io
-    }
-
     fn get_request_id(&mut self) -> &mut RequestId {
         &mut self.request_id
     }
 
-    fn push_pdu(&mut self, pdu: SnmpPdu, buf: &mut Buffer) -> SnmpResult<()> {
-        let msg = Self::Message {
-            community: self.community.as_ref(),
-            pdu,
-        };
-        msg.push_ber(buf)
+    fn _send_inner(&mut self, pdu: SnmpPdu) -> PyResult<()> {
+        let Self { io, buf, community, .. } = self;
+        with_buf(buf, |buf| -> PyResult<()> {
+            let msg = SnmpV2cMessage {
+                community: community.as_ref(),
+                pdu,
+            };
+            msg.push_ber(buf)?;
+            io.send(buf.data())
+                .map_err(|e| SnmpError::SocketError(e.to_string()))?;
+            Ok(())
+        })
     }
 
-    fn unwrap_pdu<'a>(&'a mut self, msg: Self::Message<'a>) -> Option<SnmpPdu<'a>> {
-        // Check communnity
-        if msg.community != self.community.as_bytes() {
-            return None;
-        }
-        // Check request id
-        let pdu = msg.pdu;
-        if !pdu.check(&self.request_id) {
-            return None;
-        }
-        Some(pdu)
+    fn _recv_inner<'a, T, V>(
+        &mut self,
+        iter: Option<&mut GetIter>,
+    ) -> PyResult<Py<PyAny>>
+    where
+        T: PyOp<'a, V>,
+        V: 'a,
+    {
+        let Self { io, buf, community, request_id } = self;
+        // We can catch unwanted replies, so loop until
+        // the reply matches
+        with_buf(buf, |buf| -> PyResult<Py<PyAny>> {
+            loop {
+                let data = recv_socket(io, buf)?;
+                // Decode message
+                let msg = SnmpV2cMessage::try_from(data)?;
+                // Check community and request id
+                if msg.community != community.as_bytes() || !msg.pdu.check(request_id) {
+                    continue;
+                }
+                // Convert to Python while the buffer is live
+                return Python::attach(|py| T::to_python(&msg.pdu, iter, py).map(Into::into));
+            }
+        })
     }
 }
