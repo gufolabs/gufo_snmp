@@ -50,7 +50,7 @@ tests/           -- async, sync, cli, user, policer, fast, project, docs, ci, ut
 
 ## Cargo.toml specifics
 - Edition: 2024
-- Dependency: `pyo3 0.28` with `extension-module` feature
+- Dependency: `pyo3 0.30` with `extension-module` feature
 - Encryption deps: aes, cbc, cfb-mode, cipher, des, digest, md-5, sha1
 - BER parsing: nom (parser combinator library)
 - Release profile: LTO=full fat, strip=debuginfo
