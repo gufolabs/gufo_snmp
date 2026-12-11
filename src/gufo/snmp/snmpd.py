@@ -219,7 +219,7 @@ sysServices 72"""
                     q.put(None)
                     return
             # Premature termination of snmpd
-            logging.error("snmpd is terminated prematurely")
+            logger.error("snmpd is terminated prematurely")
             q.put("snmpd is terminated prematurely")
             return
         q.put("snmpd is not active")
