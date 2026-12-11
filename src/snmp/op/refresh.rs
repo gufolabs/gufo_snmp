@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: Get+Report operation
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -12,9 +12,9 @@ use pyo3::{prelude::*, types::PyNone};
 
 pub struct OpRefresh;
 
-impl<'a> PyOp<'a, ()> for OpRefresh {
-    // Obj is str
-    fn from_python(_obj: (), request_id: i64) -> PyResult<SnmpPdu<'a>> {
+impl PyOp<()> for OpRefresh {
+    // Obj is ()
+    fn from_python(_obj: (), request_id: i64) -> PyResult<SnmpPdu<'static>> {
         Ok(SnmpPdu::GetRequest(SnmpGet {
             request_id,
             vars: vec![],

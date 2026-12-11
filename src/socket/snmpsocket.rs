@@ -33,15 +33,13 @@ where
     // Core send/recv implementations, one per protocol version.
     // Each of them works on the session-owned buffer via `with_buf`.
     fn _send_inner(&mut self, pdu: SnmpPdu) -> PyResult<()>;
-    fn _recv_inner<'a, T, V>(&mut self, iter: Option<&mut GetIter>) -> PyResult<Py<PyAny>>
+    fn _recv_inner<T, V>(&mut self, iter: Option<&mut GetIter>) -> PyResult<Py<PyAny>>
     where
-        T: PyOp<'a, V>,
-        V: 'a;
+        T: PyOp<V>;
     // Send section with released GIL
-    fn send_request<'a, T, V>(&mut self, req: V, py: Python) -> PyResult<()>
+    fn send_request<T, V>(&mut self, req: V, py: Python) -> PyResult<()>
     where
-        T: PyOp<'a, V>,
-        V: 'a,
+        T: PyOp<V>,
     {
         // Parse python arguments, under GIL
         let request_id = self.get_request_id().get_next();
@@ -50,27 +48,21 @@ where
         py.detach(|| self._send_inner(pdu))
     }
 
-    fn recv_reply<'a, T, V>(
-        &mut self,
-        iter: Option<&mut GetIter>,
-        py: Python,
-    ) -> PyResult<Py<PyAny>>
+    fn recv_reply<T, V>(&mut self, iter: Option<&mut GetIter>, py: Python) -> PyResult<Py<PyAny>>
     where
-        T: PyOp<'a, V>,
-        V: 'a,
+        T: PyOp<V>,
     {
         py.detach(|| self._recv_inner::<T, V>(iter))
     }
 
-    fn send_and_recv<'a, T, V>(
+    fn send_and_recv<T, V>(
         &mut self,
         req: V,
         iter: Option<&mut GetIter>,
         py: Python,
     ) -> PyResult<Py<PyAny>>
     where
-        T: PyOp<'a, V>,
-        V: 'a,
+        T: PyOp<V>,
     {
         let request_id = self.get_request_id().get_next();
         let pdu = T::from_python(req, request_id)?;

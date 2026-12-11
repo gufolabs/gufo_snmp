@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: GetBulk operation
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -19,9 +19,9 @@ use pyo3::{
 
 pub struct OpGetBulk;
 
-impl<'a> PyOp<'a, (SnmpOid<'a>, i64)> for OpGetBulk {
-    // obj is iterable[str]
-    fn from_python(obj: (SnmpOid<'a>, i64), request_id: i64) -> PyResult<SnmpPdu<'a>> {
+impl PyOp<(SnmpOid<'static>, i64)> for OpGetBulk {
+    // obj is (SnmpOid, max_repetitions)
+    fn from_python(obj: (SnmpOid<'static>, i64), request_id: i64) -> PyResult<SnmpPdu<'static>> {
         let (oid, max_repetitions) = obj;
         Ok(SnmpPdu::GetBulkRequest(SnmpGetBulk {
             request_id,

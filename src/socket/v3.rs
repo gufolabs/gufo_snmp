@@ -250,10 +250,9 @@ impl SnmpSocket for SnmpV3ClientSocket {
         })
     }
 
-    fn _recv_inner<'a, T, V>(&mut self, iter: Option<&mut GetIter>) -> PyResult<Py<PyAny>>
+    fn _recv_inner<T, V>(&mut self, iter: Option<&mut GetIter>) -> PyResult<Py<PyAny>>
     where
-        T: PyOp<'a, V>,
-        V: 'a,
+        T: PyOp<V>,
     {
         let Self {
             io,
