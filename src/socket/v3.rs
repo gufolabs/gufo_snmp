@@ -6,7 +6,7 @@
 // ------------------------------------------------------------------------
 
 use super::{
-    snmpsocket::{with_buf, SnmpSocket},
+    snmpsocket::{SnmpSocket, with_buf},
     udp::{get_socket, recv_socket},
 };
 use crate::{
@@ -213,17 +213,11 @@ impl SnmpSocket for SnmpV3ClientSocket {
         } = self;
         with_buf(buf, |buf| -> PyResult<()> {
             let flag_priv = priv_key.has_priv();
-            let scoped_pdu = ScopedPdu {
-                engine_id,
-                pdu,
-            };
+            let scoped_pdu = ScopedPdu { engine_id, pdu };
             let (privacy_params, data) = if flag_priv {
                 // Encrypted
-                let (enc_data, privacy_params) = priv_key.encrypt(
-                    &scoped_pdu,
-                    *engine_boots as u32,
-                    *engine_time as u32,
-                )?;
+                let (enc_data, privacy_params) =
+                    priv_key.encrypt(&scoped_pdu, *engine_boots as u32, *engine_time as u32)?;
                 (privacy_params, MsgData::Encrypted(enc_data))
             } else {
                 (EMPTY.as_ref(), MsgData::Plaintext(scoped_pdu))
@@ -256,10 +250,7 @@ impl SnmpSocket for SnmpV3ClientSocket {
         })
     }
 
-    fn _recv_inner<'a, T, V>(
-        &mut self,
-        iter: Option<&mut GetIter>,
-    ) -> PyResult<Py<PyAny>>
+    fn _recv_inner<'a, T, V>(&mut self, iter: Option<&mut GetIter>) -> PyResult<Py<PyAny>>
     where
         T: PyOp<'a, V>,
         V: 'a,

@@ -68,9 +68,7 @@ pub(crate) fn set_send_buffer_size(io: &Socket, size: usize) -> SnmpResult<()> {
         }
         effective_size >>= 1;
     }
-    Err(SnmpError::SocketError(
-        "unable to set buffer size".into(),
-    ))
+    Err(SnmpError::SocketError("unable to set buffer size".into()))
 }
 
 /// Set internal socket's receive buffer size
@@ -82,9 +80,7 @@ pub(crate) fn set_recv_buffer_size(io: &Socket, size: usize) -> SnmpResult<()> {
         }
         effective_size >>= 1;
     }
-    Err(SnmpError::SocketError(
-        "unable to set buffer size".into(),
-    ))
+    Err(SnmpError::SocketError("unable to set buffer size".into()))
 }
 
 /// Receive a datagram into the session buffer.

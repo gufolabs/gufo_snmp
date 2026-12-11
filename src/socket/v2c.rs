@@ -6,7 +6,7 @@
 // ------------------------------------------------------------------------
 
 use super::{
-    snmpsocket::{with_buf, SnmpSocket},
+    snmpsocket::{SnmpSocket, with_buf},
     udp::{get_socket, recv_socket},
 };
 use crate::{
@@ -122,7 +122,9 @@ impl SnmpSocket for SnmpV2cClientSocket {
     }
 
     fn _send_inner(&mut self, pdu: SnmpPdu) -> PyResult<()> {
-        let Self { io, buf, community, .. } = self;
+        let Self {
+            io, buf, community, ..
+        } = self;
         with_buf(buf, |buf| -> PyResult<()> {
             let msg = SnmpV2cMessage {
                 community: community.as_ref(),
@@ -135,15 +137,17 @@ impl SnmpSocket for SnmpV2cClientSocket {
         })
     }
 
-    fn _recv_inner<'a, T, V>(
-        &mut self,
-        iter: Option<&mut GetIter>,
-    ) -> PyResult<Py<PyAny>>
+    fn _recv_inner<'a, T, V>(&mut self, iter: Option<&mut GetIter>) -> PyResult<Py<PyAny>>
     where
         T: PyOp<'a, V>,
         V: 'a,
     {
-        let Self { io, buf, community, request_id } = self;
+        let Self {
+            io,
+            buf,
+            community,
+            request_id,
+        } = self;
         // We can catch unwanted replies, so loop until
         // the reply matches
         with_buf(buf, |buf| -> PyResult<Py<PyAny>> {
