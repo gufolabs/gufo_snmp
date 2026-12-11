@@ -14,7 +14,7 @@ use crate::{
     ber::BerEncoder,
     buf::Buffer,
     error::{SnmpError, SnmpResult},
-    privacy::{PrivKey, SnmpPriv},
+    privacy::PrivKey,
     reqid::RequestId,
     snmp::{
         msg::v3::{MsgData, ScopedPdu, SnmpV3Message, UsmParameters},
@@ -112,7 +112,7 @@ fn make_priv_key(
     engine_id: &[u8],
     auth: Option<&AuthKey>,
 ) -> SnmpResult<PrivKey> {
-    let mut pk = PrivKey::try_from(alg)?;
+    let mut pk = PrivKey::new(alg)?;
     if pk.has_priv() {
         let Some(auth) = auth else {
             return Err(SnmpError::InvalidKey);
@@ -339,10 +339,17 @@ impl SnmpSocket for SnmpV3ClientSocket {
         with_buf(buf, |buf| -> PyResult<()> {
             let flag_priv = priv_key.has_priv();
             let scoped_pdu = ScopedPdu { engine_id, pdu };
+            // Scratch for encryption: the session buffer must
+            // stay free for the message serialization
+            let mut enc = Buffer::default();
             let (privacy_params, data) = if flag_priv {
                 // Encrypted
-                let (enc_data, privacy_params) =
-                    priv_key.encrypt(&scoped_pdu, *engine_boots as u32, *engine_time as u32)?;
+                let (enc_data, privacy_params) = priv_key.encrypt(
+                    &scoped_pdu,
+                    *engine_boots as u32,
+                    *engine_time as u32,
+                    &mut enc,
+                )?;
                 (privacy_params, MsgData::Encrypted(enc_data))
             } else {
                 (EMPTY.as_ref(), MsgData::Plaintext(scoped_pdu))
@@ -400,10 +407,13 @@ impl SnmpSocket for SnmpV3ClientSocket {
                 let data = recv_socket(io, buf)?;
                 // Decode message
                 let msg = SnmpV3Message::try_from(data)?;
+                // Scratch for decryption: the main buffer is busy
+                // with the received packet
+                let mut dec = Buffer::default();
                 // Get and decode scoped pdu
                 let scoped = match msg.data {
                     MsgData::Plaintext(x) => x,
-                    MsgData::Encrypted(x) => match priv_key.decrypt(x, &msg.usm) {
+                    MsgData::Encrypted(x) => match priv_key.decrypt(x, &msg.usm, &mut dec) {
                         Ok(x) => x,
                         Err(_) => continue, // Failed to decrypt
                     },
