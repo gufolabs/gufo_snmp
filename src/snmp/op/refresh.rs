@@ -5,26 +5,23 @@
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
-use super::{GetIter, PyOp};
+use super::GetIter;
 use crate::snmp::get::SnmpGet;
 use crate::snmp::msg::SnmpPdu;
 use pyo3::{prelude::*, types::PyNone};
 
-pub struct OpRefresh;
+// Obj is ()
+pub(crate) fn from_py(_obj: (), request_id: i64) -> PyResult<SnmpPdu<'static>> {
+    Ok(SnmpPdu::GetRequest(SnmpGet {
+        request_id,
+        vars: vec![],
+    }))
+}
 
-impl PyOp<()> for OpRefresh {
-    // Obj is ()
-    fn from_python(_obj: (), request_id: i64) -> PyResult<SnmpPdu<'static>> {
-        Ok(SnmpPdu::GetRequest(SnmpGet {
-            request_id,
-            vars: vec![],
-        }))
-    }
-    fn to_python<'py>(
-        _pdu: &SnmpPdu,
-        _iter: Option<&mut GetIter>,
-        py: Python<'py>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        Ok(PyNone::get(py).as_any().to_owned())
-    }
+pub(crate) fn to_py<'py>(
+    _pdu: &SnmpPdu,
+    _iter: Option<&mut GetIter>,
+    py: Python<'py>,
+) -> PyResult<Bound<'py, PyAny>> {
+    Ok(PyNone::get(py).as_any().to_owned())
 }

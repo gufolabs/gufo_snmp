@@ -6,7 +6,7 @@
 // ------------------------------------------------------------------------
 
 use super::{
-    snmpsocket::{SnmpSocket, with_buf},
+    snmpsocket::{SnmpSocket, ToPy, recv_reply, send_and_recv, send_request, with_buf},
     udp::{get_socket, recv_socket},
 };
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
     reqid::RequestId,
     snmp::{
         msg::SnmpV1Message,
-        op::{GetIter, OpGet, OpGetBulk, OpGetMany, OpGetNext, PyOp},
+        op::{GetIter, get, getbulk, getmany, getnext},
         pdu::SnmpPdu,
     },
 };
@@ -59,60 +59,89 @@ impl SnmpV1ClientSocket {
     // .get()
     // Prepare send GET request with single oid and receive reply
     fn get(&mut self, py: Python, oid: PyBackedStr) -> PyResult<Py<PyAny>> {
-        Self::send_and_recv::<OpGet, _>(self, oid, None, py)
+        let request_id = self.get_request_id().get_next();
+        send_and_recv(self, py, request_id, oid, None, get::from_py, get::to_py)
     }
     // Prepare and send GET request with single oid
     fn send_get(&mut self, py: Python, oid: PyBackedStr) -> PyResult<()> {
-        Self::send_request::<OpGet, _>(self, oid, py)
+        let request_id = self.get_request_id().get_next();
+        send_request(self, py, request_id, oid, get::from_py)
     }
     // Try to receive GETRESPONSE
     fn recv_get(&mut self, py: Python) -> PyResult<Py<PyAny>> {
-        Self::recv_reply::<OpGet, _>(self, None, py)
+        recv_reply(self, py, None, get::to_py)
     }
     // .get_many()
     // Prepare and send GET request with multiple oids and receive reply
     fn get_many(&mut self, py: Python, oids: Vec<PyBackedStr>) -> PyResult<Py<PyAny>> {
-        Self::send_and_recv::<OpGetMany, _>(self, oids, None, py)
+        let request_id = self.get_request_id().get_next();
+        send_and_recv(
+            self,
+            py,
+            request_id,
+            oids,
+            None,
+            getmany::from_py,
+            getmany::to_py,
+        )
     }
     // Prepare and send GET request with multiple oids
     fn send_get_many(&mut self, py: Python, oids: Vec<PyBackedStr>) -> PyResult<()> {
-        Self::send_request::<OpGetMany, _>(self, oids, py)
+        let request_id = self.get_request_id().get_next();
+        send_request(self, py, request_id, oids, getmany::from_py)
     }
     fn recv_get_many(&mut self, py: Python) -> PyResult<Py<PyAny>> {
-        Self::recv_reply::<OpGetMany, _>(self, None, py)
+        recv_reply(self, py, None, getmany::to_py)
     }
     // .get_next()
     fn get_next(&mut self, py: Python, iter: &mut GetIter) -> PyResult<Py<PyAny>> {
         let oid = iter.get_next_oid();
-        Self::send_and_recv::<OpGetNext, _>(self, oid, Some(iter), py)
+        let request_id = self.get_request_id().get_next();
+        send_and_recv(
+            self,
+            py,
+            request_id,
+            oid,
+            Some(iter),
+            getnext::from_py,
+            getnext::to_py,
+        )
     }
     fn send_get_next(&mut self, py: Python, iter: &GetIter) -> PyResult<()> {
         let oid = iter.get_next_oid();
-        Self::send_request::<OpGetNext, _>(self, oid, py)
+        let request_id = self.get_request_id().get_next();
+        send_request(self, py, request_id, oid, getnext::from_py)
     }
     fn recv_get_next(&mut self, py: Python, iter: &mut GetIter) -> PyResult<Py<PyAny>> {
-        Self::recv_reply::<OpGetNext, _>(self, Some(iter), py)
+        recv_reply(self, py, Some(iter), getnext::to_py)
     }
     // .get_bulk()
     fn get_bulk(&mut self, py: Python, iter: &mut GetIter) -> PyResult<Py<PyAny>> {
-        Self::send_and_recv::<OpGetBulk, _>(
+        let request_id = self.get_request_id().get_next();
+        send_and_recv(
             self,
+            py,
+            request_id,
             (iter.get_next_oid(), iter.get_max_repetitions()),
             Some(iter),
-            py,
+            getbulk::from_py,
+            getbulk::to_py,
         )
     }
     // Send GetBulk request according to iter
     fn send_get_bulk(&mut self, py: Python, iter: &GetIter) -> PyResult<()> {
-        Self::send_request::<OpGetBulk, _>(
+        let request_id = self.get_request_id().get_next();
+        send_request(
             self,
-            (iter.get_next_oid(), iter.get_max_repetitions()),
             py,
+            request_id,
+            (iter.get_next_oid(), iter.get_max_repetitions()),
+            getbulk::from_py,
         )
     }
     // Try to receive GETRESPONSE for GETBULK
     fn recv_get_bulk(&mut self, iter: &mut GetIter, py: Python) -> PyResult<Py<PyAny>> {
-        Self::recv_reply::<OpGetBulk, _>(self, Some(iter), py)
+        recv_reply(self, py, Some(iter), getbulk::to_py)
     }
 }
 
@@ -137,10 +166,7 @@ impl SnmpSocket for SnmpV1ClientSocket {
         })
     }
 
-    fn _recv_inner<T, V>(&mut self, iter: Option<&mut GetIter>) -> PyResult<Py<PyAny>>
-    where
-        T: PyOp<V>,
-    {
+    fn _recv_inner(&mut self, iter: Option<&mut GetIter>, to_py: ToPy) -> PyResult<Py<PyAny>> {
         let Self {
             io,
             buf,
@@ -159,7 +185,7 @@ impl SnmpSocket for SnmpV1ClientSocket {
                     continue;
                 }
                 // Convert to Python while the buffer is live
-                return Python::attach(|py| T::to_python(&msg.pdu, iter, py).map(Into::into));
+                return Python::attach(|py| to_py(&msg.pdu, iter, py).map(Into::into));
             }
         })
     }

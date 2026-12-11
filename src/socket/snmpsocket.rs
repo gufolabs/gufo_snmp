@@ -7,9 +7,19 @@
 
 use crate::buf::Buffer;
 use crate::reqid::RequestId;
-use crate::snmp::op::{GetIter, PyOp};
+use crate::snmp::op::GetIter;
 use crate::snmp::pdu::SnmpPdu;
 use pyo3::prelude::*;
+
+/// Type of the response-to-Python converter, one per operation module.
+///
+/// The converter runs under the GIL (re-acquired inside `_recv_inner`);
+/// it is a plain function pointer, so no generics and no captures.
+pub(crate) type ToPy = for<'p, 'd, 'i> fn(
+    &'d SnmpPdu,
+    Option<&'i mut GetIter>,
+    Python<'p>,
+) -> PyResult<Bound<'p, PyAny>>;
 
 /// Run `f` on the session buffer.
 ///
@@ -25,50 +35,77 @@ pub(crate) fn with_buf<R>(buf: &mut Buffer, f: impl FnOnce(&mut Buffer) -> R) ->
     r
 }
 
-pub(crate) trait SnmpSocket
+/// A session socket for a specific SNMP protocol version.
+///
+/// `Self` is `Send + Sync` because the async session moves the socket
+/// into the event loop.
+pub trait SnmpSocket
 where
     Self: Send + Sync,
 {
     fn get_request_id(&mut self) -> &mut RequestId;
-    // Core send/recv implementations, one per protocol version.
-    // Each of them works on the session-owned buffer via `with_buf`.
+    // Encode the PDU into the session buffer and send the datagram.
+    // Each implementation works on the session-owned buffer via
+    // `with_buf`.
     fn _send_inner(&mut self, pdu: SnmpPdu) -> PyResult<()>;
-    fn _recv_inner<T, V>(&mut self, iter: Option<&mut GetIter>) -> PyResult<Py<PyAny>>
-    where
-        T: PyOp<V>;
-    // Send section with released GIL
-    fn send_request<T, V>(&mut self, req: V, py: Python) -> PyResult<()>
-    where
-        T: PyOp<V>,
-    {
-        // Parse python arguments, under GIL
-        let request_id = self.get_request_id().get_next();
-        let pdu = T::from_python(req, request_id)?;
-        // Release GIL
-        py.detach(|| self._send_inner(pdu))
-    }
+    // Receive, decode and validate a response, then convert it to a
+    // Python object via `to_py` (called under the GIL).
+    fn _recv_inner(&mut self, iter: Option<&mut GetIter>, to_py: ToPy) -> PyResult<Py<PyAny>>;
+}
 
-    fn recv_reply<T, V>(&mut self, iter: Option<&mut GetIter>, py: Python) -> PyResult<Py<PyAny>>
-    where
-        T: PyOp<V>,
-    {
-        py.detach(|| self._recv_inner::<T, V>(iter))
-    }
+/// Send a request built by `from_py` with the GIL released.
+///
+/// `from_py` works on already-extracted owned arguments (PyBackedStr
+/// owns its bytes), so it does not need the GIL and safely runs in
+/// the detached section.
+pub(crate) fn send_request<S, T>(
+    sock: &mut S,
+    py: Python,
+    request_id: i64,
+    req: T,
+    from_py: fn(T, i64) -> PyResult<SnmpPdu<'static>>,
+) -> PyResult<()>
+where
+    S: SnmpSocket,
+    T: Send,
+{
+    py.detach(|| {
+        let pdu = from_py(req, request_id)?;
+        sock._send_inner(pdu)
+    })
+}
 
-    fn send_and_recv<T, V>(
-        &mut self,
-        req: V,
-        iter: Option<&mut GetIter>,
-        py: Python,
-    ) -> PyResult<Py<PyAny>>
-    where
-        T: PyOp<V>,
-    {
-        let request_id = self.get_request_id().get_next();
-        let pdu = T::from_python(req, request_id)?;
-        py.detach(|| {
-            self._send_inner(pdu)?;
-            self._recv_inner::<T, V>(iter)
-        })
-    }
+/// Receive and convert a response with the GIL released.
+pub(crate) fn recv_reply<S>(
+    sock: &mut S,
+    py: Python,
+    iter: Option<&mut GetIter>,
+    to_py: ToPy,
+) -> PyResult<Py<PyAny>>
+where
+    S: SnmpSocket,
+{
+    py.detach(|| sock._recv_inner(iter, to_py))
+}
+
+/// Send a request and then receive and convert the reply,
+/// all with the GIL released.
+pub(crate) fn send_and_recv<S, T>(
+    sock: &mut S,
+    py: Python,
+    request_id: i64,
+    req: T,
+    iter: Option<&mut GetIter>,
+    from_py: fn(T, i64) -> PyResult<SnmpPdu<'static>>,
+    to_py: ToPy,
+) -> PyResult<Py<PyAny>>
+where
+    S: SnmpSocket,
+    T: Send,
+{
+    py.detach(|| {
+        let pdu = from_py(req, request_id)?;
+        sock._send_inner(pdu)?;
+        sock._recv_inner(iter, to_py)
+    })
 }
