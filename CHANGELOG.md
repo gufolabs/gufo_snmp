@@ -19,6 +19,7 @@ To see unreleased changes, please see the [CHANGELOG on the main branch guide](h
 ### Changed
 
 * Bumped Rust to 1.100.1.
+* Bumped PyO3 to 0.30.
 
 ### Removed
 
