@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: BER OBJECT IDENTIFIER Class
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -23,7 +23,7 @@ use std::fmt::Write;
 pub struct SnmpOid<'a>(pub(crate) Cow<'a, [u8]>);
 
 pub(crate) trait OidStorage {
-    fn as_owned<'a>(&self) -> SnmpOid<'a>;
+    fn as_owned(&self) -> SnmpOid<'static>;
     fn as_borrowed(&self) -> SnmpOid<'_>;
     fn store(&mut self, oid: &SnmpOid<'_>);
 }
@@ -157,7 +157,7 @@ impl TryFrom<&str> for SnmpOid<'_> {
 }
 
 impl OidStorage for Vec<u8> {
-    fn as_owned<'a>(&self) -> SnmpOid<'a> {
+    fn as_owned(&self) -> SnmpOid<'static> {
         SnmpOid(Cow::Owned(self.clone()))
     }
     fn as_borrowed(&self) -> SnmpOid<'_> {

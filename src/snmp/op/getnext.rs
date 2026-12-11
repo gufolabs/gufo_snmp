@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: GetNext operation
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -17,9 +17,9 @@ use pyo3::{
 
 pub struct OpGetNext;
 
-impl<'a> PyOp<'a, SnmpOid<'a>> for OpGetNext {
-    // obj is iterable[str]
-    fn from_python(obj: SnmpOid<'a>, request_id: i64) -> PyResult<SnmpPdu<'a>> {
+impl PyOp<SnmpOid<'static>> for OpGetNext {
+    // obj is SnmpOid
+    fn from_python(obj: SnmpOid<'static>, request_id: i64) -> PyResult<SnmpPdu<'static>> {
         Ok(SnmpPdu::GetNextRequest(SnmpGet {
             request_id,
             vars: vec![obj],

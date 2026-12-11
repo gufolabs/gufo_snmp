@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: Get operation
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -15,9 +15,9 @@ use pyo3::{IntoPyObject, prelude::*, pybacked::PyBackedStr, types::PyNone};
 
 pub struct OpGet;
 
-impl<'a> PyOp<'a, PyBackedStr> for OpGet {
+impl PyOp<PyBackedStr> for OpGet {
     // Obj is str
-    fn from_python(obj: PyBackedStr, request_id: i64) -> PyResult<SnmpPdu<'a>> {
+    fn from_python(obj: PyBackedStr, request_id: i64) -> PyResult<SnmpPdu<'static>> {
         Ok(SnmpPdu::GetRequest(SnmpGet {
             request_id,
             vars: vec![SnmpOid::try_from(obj.as_ref())?],

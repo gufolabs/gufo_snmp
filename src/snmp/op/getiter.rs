@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: Iterator wrapper
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-24, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -31,7 +31,7 @@ impl GetIter {
 }
 
 impl GetIter {
-    pub fn get_next_oid<'a>(&self) -> SnmpOid<'a> {
+    pub fn get_next_oid(&self) -> SnmpOid<'static> {
         self.next_oid.as_owned()
     }
     // Save oid for next request.

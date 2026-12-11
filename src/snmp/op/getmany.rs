@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: GetMany operation
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -13,9 +13,9 @@ use pyo3::{exceptions::PyRuntimeError, prelude::*, pybacked::PyBackedStr, types:
 
 pub struct OpGetMany;
 
-impl<'a> PyOp<'a, Vec<PyBackedStr>> for OpGetMany {
+impl PyOp<Vec<PyBackedStr>> for OpGetMany {
     // obj is list[str]
-    fn from_python(obj: Vec<PyBackedStr>, request_id: i64) -> PyResult<SnmpPdu<'a>> {
+    fn from_python(obj: Vec<PyBackedStr>, request_id: i64) -> PyResult<SnmpPdu<'static>> {
         Ok(SnmpPdu::GetRequest(SnmpGet {
             request_id,
             vars: obj
