@@ -10,10 +10,10 @@ use super::{
     udp::{get_socket, recv_socket},
 };
 use crate::{
-    auth::{AuthKey, SnmpAuth},
+    auth::{AuthAlgo, AuthKey, KeyExpansion, KeyType, expand_blumenthal, expand_cisco},
     ber::BerEncoder,
     buf::Buffer,
-    error::SnmpError,
+    error::{SnmpError, SnmpResult},
     privacy::{PrivKey, SnmpPriv},
     reqid::RequestId,
     snmp::{
@@ -36,13 +36,95 @@ pub struct SnmpV3ClientSocket {
     engine_boots: i64,
     engine_time: i64,
     user_name: String,
-    auth_key: AuthKey,
+    auth_key: Option<AuthKey>,
     priv_key: PrivKey,
     msg_id: RequestId,
     request_id: RequestId,
 }
 
 const EMPTY: [u8; 0] = [];
+
+// Build the auth key, or None for no auth
+fn make_auth_key(
+    alg: u8,
+    key_type: u8,
+    key: &[u8],
+    engine_id: &[u8],
+) -> SnmpResult<Option<AuthKey>> {
+    if alg == 0 {
+        return Ok(None);
+    }
+    let algo = AuthAlgo::try_from(alg)?;
+    let kt = KeyType::try_from(key_type)?;
+    Ok(Some(AuthKey::new(algo, kt, key, engine_id)?))
+}
+
+// Derive the privacy key material from the auth algorithm.
+// The raw key is converted to the localized form, then expanded
+// when the privacy key needs more material than the auth key
+// provides.
+fn priv_material<'a>(
+    algo: AuthAlgo,
+    key_type: KeyType,
+    key: &[u8],
+    expansion: KeyExpansion,
+    engine_id: &[u8],
+    out: &'a mut [u8; 64],
+) -> SnmpResult<&'a [u8]> {
+    let ks = algo.key_size();
+    match key_type {
+        KeyType::Password => {
+            let mut master = [0u8; 64];
+            algo.password_to_master(key, &mut master[..ks]);
+            algo.localize(&master[..ks], engine_id, &mut out[..ks]);
+        }
+        KeyType::Master => algo.localize(key, engine_id, &mut out[..ks]),
+        KeyType::Localized => {
+            if key.len() < ks {
+                return Err(SnmpError::InvalidKey);
+            }
+            out[..ks].copy_from_slice(&key[..ks]);
+        }
+    }
+    // No expansion needed
+    if expansion == KeyExpansion::None || ks >= 32 {
+        return Ok(&out[..ks]);
+    }
+    let mut expanded = [0u8; 32];
+    if expansion == KeyExpansion::Cisco && key_type == KeyType::Localized {
+        // Legacy behavior: Cisco does not expand localized keys
+        expanded[..ks].copy_from_slice(&out[..ks]);
+    } else if expansion == KeyExpansion::Blumenthal {
+        expand_blumenthal(algo, &out[..ks], &mut expanded);
+    } else {
+        expand_cisco(algo, &out[..ks], engine_id, &mut expanded);
+    }
+    out[..32].copy_from_slice(&expanded);
+    Ok(&out[..32])
+}
+
+// Build the privacy key
+fn make_priv_key(
+    alg: u8,
+    key_type: u8,
+    key: &[u8],
+    expansion: u8,
+    engine_id: &[u8],
+    auth: Option<&AuthKey>,
+) -> SnmpResult<PrivKey> {
+    let mut pk = PrivKey::try_from(alg)?;
+    if pk.has_priv() {
+        let Some(auth) = auth else {
+            return Err(SnmpError::InvalidKey);
+        };
+        let kt = KeyType::try_from(key_type)?;
+        let exp = KeyExpansion::try_from(expansion)?;
+        let mut out = [0u8; 64];
+        let material = priv_material(auth.algo(), kt, key, exp, engine_id, &mut out)?;
+        pk.as_localized(material)?;
+    }
+    Ok(pk)
+}
 
 #[pymethods]
 impl SnmpV3ClientSocket {
@@ -54,25 +136,26 @@ impl SnmpV3ClientSocket {
         engine_id: Vec<u8>,
         user_name: String,
         auth_alg: u8,
+        auth_key_type: u8,
         auth_key: &[u8],
         priv_alg: u8,
+        priv_key_type: u8,
         priv_key: &[u8],
+        expansion: u8,
         tos: u32,
         send_buffer_size: usize,
         recv_buffer_size: usize,
         timeout_ns: u64,
     ) -> PyResult<Self> {
-        // Auth key
-        let mut auth = AuthKey::try_from(auth_alg)?;
-        auth.as_key_type(auth_alg, auth_key, &engine_id)?;
-        // Priv key
-        let mut pk = PrivKey::try_from(priv_alg)?;
-        if pk.has_priv() {
-            // Localize key
-            let mut pk_auth = AuthKey::try_from(auth_alg)?;
-            pk_auth.as_key_type(priv_alg, priv_key, &engine_id)?;
-            pk.as_localized(pk_auth.get_key())?;
-        }
+        let auth = make_auth_key(auth_alg, auth_key_type, auth_key, &engine_id)?;
+        let pk = make_priv_key(
+            priv_alg,
+            priv_key_type,
+            priv_key,
+            expansion,
+            &engine_id,
+            auth.as_ref(),
+        )?;
         //
         Ok(Self {
             io: get_socket(addr, tos, send_buffer_size, recv_buffer_size, timeout_ns)?,
@@ -88,27 +171,30 @@ impl SnmpV3ClientSocket {
         })
     }
     /// Change keys
+    #[allow(clippy::too_many_arguments)]
     fn set_keys(
         &mut self,
         user_name: String,
         auth_alg: u8,
+        auth_key_type: u8,
         auth_key: &[u8],
         priv_alg: u8,
+        priv_key_type: u8,
         priv_key: &[u8],
+        expansion: u8,
     ) -> PyResult<()> {
         // Replace user
         self.user_name = user_name;
-        // Auth key
-        let mut auth = AuthKey::try_from(auth_alg)?;
-        auth.as_key_type(auth_alg, auth_key, &self.engine_id)?;
-        // Priv key
-        let mut pk = PrivKey::try_from(priv_alg)?;
-        if pk.has_priv() {
-            // Localize key
-            let mut pk_auth = AuthKey::try_from(auth_alg)?;
-            pk_auth.as_key_type(priv_alg, priv_key, &self.engine_id)?;
-            pk.as_localized(pk_auth.get_key())?;
-        }
+        // Set keys
+        let auth = make_auth_key(auth_alg, auth_key_type, auth_key, &self.engine_id)?;
+        let pk = make_priv_key(
+            priv_alg,
+            priv_key_type,
+            priv_key,
+            expansion,
+            &self.engine_id,
+            auth.as_ref(),
+        )?;
         self.auth_key = auth;
         self.priv_key = pk;
         Ok(())
@@ -264,7 +350,7 @@ impl SnmpSocket for SnmpV3ClientSocket {
             // Prepare message
             let msg = SnmpV3Message {
                 msg_id: msg_id.get_next(),
-                flag_auth: auth_key.has_auth(),
+                flag_auth: auth_key.is_some(),
                 flag_priv,
                 flag_report: true, // Some crazy boxes answer incorrectly if not set
                 usm: UsmParameters {
@@ -272,7 +358,10 @@ impl SnmpSocket for SnmpV3ClientSocket {
                     engine_boots: *engine_boots,
                     engine_time: *engine_time,
                     user_name: user_name.as_ref(),
-                    auth_params: auth_key.placeholder(),
+                    auth_params: auth_key
+                        .as_ref()
+                        .map(|k| k.placeholder())
+                        .unwrap_or(EMPTY.as_ref()),
                     privacy_params,
                 },
                 data,
@@ -281,7 +370,9 @@ impl SnmpSocket for SnmpV3ClientSocket {
             msg.push_ber(buf)?;
             // Apply auth
             let offset = buf.get_bookmark();
-            auth_key.sign(buf.data_mut(), offset)?;
+            if let Some(k) = auth_key {
+                k.sign(buf.data_mut(), offset)?;
+            }
             // Send message
             io.send(buf.data())
                 .map_err(|e| SnmpError::SocketError(e.to_string()))?;
@@ -336,5 +427,101 @@ impl SnmpSocket for SnmpV3ClientSocket {
                 return Python::attach(|py| to_py(&scoped.pdu, iter, py).map(Into::into));
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PASSWORD: &[u8] = b"maplesyrup";
+    const ENGINE: [u8; 13] = [128, 0, 31, 136, 4, 50, 55, 103, 83, 56, 54, 116, 104];
+
+    #[test]
+    fn test_make_auth_key() {
+        // No auth
+        assert!(make_auth_key(0, 0, b"", &ENGINE).unwrap().is_none());
+        // MD5 password
+        let key = make_auth_key(1, 0, PASSWORD, &ENGINE).unwrap().unwrap();
+        let expected = [
+            169, 167, 14, 64, 159, 136, 195, 22, 229, 5, 175, 148, 248, 41, 153, 0,
+        ];
+        assert_eq!(key.key(), &expected);
+        // Invalid alg
+        assert!(make_auth_key(5, 0, PASSWORD, &ENGINE).is_err());
+        // Invalid key type
+        assert!(make_auth_key(1, 3, PASSWORD, &ENGINE).is_err());
+    }
+
+    #[test]
+    fn test_priv_material_none() {
+        let mut out = [0u8; 64];
+        let material = priv_material(
+            AuthAlgo::Md5,
+            KeyType::Password,
+            PASSWORD,
+            KeyExpansion::None,
+            &ENGINE,
+            &mut out,
+        )
+        .unwrap();
+        let expected = [
+            169, 167, 14, 64, 159, 136, 195, 22, 229, 5, 175, 148, 248, 41, 153, 0,
+        ];
+        assert_eq!(material, &expected);
+    }
+
+    #[test]
+    fn test_priv_material_blumenthal() {
+        let mut out = [0u8; 64];
+        let material = priv_material(
+            AuthAlgo::Md5,
+            KeyType::Password,
+            PASSWORD,
+            KeyExpansion::Blumenthal,
+            &ENGINE,
+            &mut out,
+        )
+        .unwrap();
+        let expected = [
+            169, 167, 14, 64, 159, 136, 195, 22, 229, 5, 175, 148, 248, 41, 153, 0, 52, 20, 123,
+            62, 37, 14, 228, 245, 164, 216, 42, 82, 39, 203, 41, 89,
+        ];
+        assert_eq!(material, &expected);
+    }
+
+    #[test]
+    fn test_priv_material_cisco_localized() {
+        let mut out = [0u8; 64];
+        let key = [
+            169, 167, 14, 64, 159, 136, 195, 22, 229, 5, 175, 148, 248, 41, 153, 0,
+        ];
+        let material = priv_material(
+            AuthAlgo::Md5,
+            KeyType::Localized,
+            &key,
+            KeyExpansion::Cisco,
+            &ENGINE,
+            &mut out,
+        )
+        .unwrap();
+        // Legacy behavior: localized Cisco key is not expanded,
+        // padded to 32 bytes with zeros
+        let mut expected = [0u8; 32];
+        expected[..16].copy_from_slice(&key);
+        assert_eq!(material, &expected);
+        // Short localized key
+        let mut out = [0u8; 64];
+        assert!(
+            priv_material(
+                AuthAlgo::Md5,
+                KeyType::Localized,
+                b"short",
+                KeyExpansion::None,
+                &ENGINE,
+                &mut out
+            )
+            .is_err()
+        );
     }
 }

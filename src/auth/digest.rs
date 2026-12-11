@@ -1,126 +1,133 @@
 // ------------------------------------------------------------------------
-// Gufo SNMP: Generic HMAC implementation
+// Gufo SNMP: Hashing core: password, localize, HMAC
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-24, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
-use super::SnmpAuth;
-use super::ZEROES;
-use crate::error::SnmpResult;
-use digest::Digest;
-use std::marker::PhantomData;
 
-// KS - key size
-// SS - signature size
-// BS - HMAC block size
-pub struct DigestAuth<D: Digest, const KS: usize, const SS: usize, const BS: usize> {
-    key: [u8; KS],
-    _pd: PhantomData<D>,
-}
-
-impl<D: Digest, const KS: usize, const SS: usize, const BS: usize> Default
-    for DigestAuth<D, KS, SS, BS>
-{
-    fn default() -> Self {
-        let key = [0; KS];
-        Self {
-            key,
-            _pd: Default::default(),
-        }
-    }
-}
+use super::AuthAlgo;
+use crate::error::{SnmpError, SnmpResult};
+use digest::{Digest, common::BlockSizeUser};
+use md5::Md5;
+use sha1::Sha1;
+use sha2::{Sha224, Sha256, Sha384, Sha512};
 
 const IPAD_VALUE: u8 = 0x36;
 const OPAD_VALUE: u8 = 0x5c;
 const MEGABYTE: usize = 1_048_576;
+const MAX_BLOCK: usize = 128;
 
-impl<D: Digest, const KS: usize, const SS: usize, const BS: usize> SnmpAuth
-    for DigestAuth<D, KS, SS, BS>
+// Generic hash: data -> out, returns the digest length
+fn hash<D: Digest>(data: &[u8], out: &mut [u8]) -> usize {
+    let d = D::digest(data);
+    let n = d.len().min(out.len());
+    out[..n].copy_from_slice(&d[..n]);
+    n
+}
+
+// Generic password to master key conversion
+fn password_to_master<D: Digest>(password: &[u8], out: &mut [u8]) {
+    let pass_len = password.len();
+    let n = MEGABYTE / pass_len;
+    let rem = MEGABYTE % pass_len;
+    let mut hasher = D::new();
+    for _ in 0..n {
+        hasher.update(password);
+    }
+    if rem > 0 {
+        hasher.update(&password[..rem]);
+    }
+    let digest = hasher.finalize();
+    out.clone_from_slice(&digest[..out.len()]);
+}
+
+// Generic master key localization
+fn localize<D: Digest>(key: &[u8], locality: &[u8], out: &mut [u8]) {
+    let mut hasher = D::new();
+    hasher.update(key);
+    hasher.update(locality);
+    hasher.update(key);
+    let digest = hasher.finalize();
+    out.clone_from_slice(&digest[..out.len()]);
+}
+
+// Generic HMAC per RFC 2104, truncated to ss bytes and written at offset.
+// Valid for keys no longer than the block size, which holds for all the
+// algorithms used here.
+fn hmac<D>(key: &[u8], ss: usize, data: &mut [u8], offset: usize)
+where
+    D: Digest + BlockSizeUser,
 {
-    fn as_localized(&mut self, key: &[u8]) {
-        self.key.clone_from_slice(key);
+    let block = D::block_size();
+    let mut ipad = [IPAD_VALUE; MAX_BLOCK];
+    let mut opad = [OPAD_VALUE; MAX_BLOCK];
+    for (p, k) in ipad.iter_mut().zip(key) {
+        *p ^= *k;
     }
-    fn as_master(&mut self, key: &[u8], locality: &[u8]) {
-        let mut out = [0; KS];
-        self.localize(key, locality, &mut out);
-        self.key.clone_from_slice(&out);
+    for (p, k) in opad.iter_mut().zip(key) {
+        *p ^= *k;
     }
-    fn as_password(&mut self, password: &[u8], locality: &[u8]) {
-        let mut master = [0; KS];
-        self.password_to_master(password, &mut master);
-        self.as_master(&master, locality);
-    }
-    fn localize(&self, key: &[u8], locality: &[u8], out: &mut [u8]) {
-        let mut hasher = D::new();
-        hasher.update(key);
-        hasher.update(locality);
-        hasher.update(key);
-        let digest = hasher.finalize();
-        out.clone_from_slice(&digest[..out.len()]);
-    }
-    fn get_key_size(&self) -> usize {
-        KS
-    }
-    fn get_key(&self) -> &[u8] {
-        &self.key
-    }
-    fn password_to_master(&self, password: &[u8], out: &mut [u8]) {
-        let mut hasher = D::new();
-        let pass_len = password.len();
-        let n = MEGABYTE / pass_len;
-        let rem = MEGABYTE % pass_len;
-        for _ in 0..n {
-            hasher.update(password);
+    let mut ctx = D::new();
+    ctx.update(&ipad[..block]);
+    ctx.update(&data[..]);
+    let d1 = ctx.finalize();
+    let mut ctx = D::new();
+    ctx.update(&opad[..block]);
+    ctx.update(&d1);
+    let d2 = ctx.finalize();
+    data[offset..offset + ss].copy_from_slice(&d2[..ss]);
+}
+
+impl AuthAlgo {
+    // Sign data, writing the truncated MAC at offset
+    pub fn sign(&self, key: &[u8], data: &mut [u8], offset: usize) -> SnmpResult<()> {
+        let ss = self.sig_size();
+        let end = offset.checked_add(ss).ok_or(SnmpError::OutOfBuffer)?;
+        if data.len() < end {
+            return Err(SnmpError::OutOfBuffer);
         }
-        if rem > 0 {
-            hasher.update(&password[..rem]);
+        match self {
+            AuthAlgo::Md5 => hmac::<Md5>(key, ss, data, offset),
+            AuthAlgo::Sha1 => hmac::<Sha1>(key, ss, data, offset),
+            AuthAlgo::Sha224 => hmac::<Sha224>(key, ss, data, offset),
+            AuthAlgo::Sha256 => hmac::<Sha256>(key, ss, data, offset),
+            AuthAlgo::Sha384 => hmac::<Sha384>(key, ss, data, offset),
+            AuthAlgo::Sha512 => hmac::<Sha512>(key, ss, data, offset),
         }
-        let digest = hasher.finalize();
-        out.clone_from_slice(&digest[..KS]);
-    }
-    fn has_auth(&self) -> bool {
-        true
-    }
-    fn placeholder(&self) -> &'static [u8] {
-        &ZEROES[..SS]
-    }
-    fn sign(&self, data: &mut [u8], offset: usize) -> SnmpResult<()> {
-        let mut ipad = [IPAD_VALUE; BS];
-        let mut opad = [OPAD_VALUE; BS];
-        // RFC-3414, pp. 6.3.1. Processing an outgoing message
-        // a) extend the authKey to 64 octets by appending 48 zero octets;
-        //    save it as extendedAuthKey
-        //    >>> Really not necessary
-        // b) obtain IPAD by replicating the octet 0x36 64 times;
-        //    >>> need only rest
-        // c) obtain K1 by XORing extendedAuthKey with IPAD;
-        // 3) Prepend K1 to the wholeMsg and calculate MD5 digest over it according to [RFC1321].
-        // Instead:
-        // * XOR the key with IPAD
-        // d) obtain OPAD by replicating the octet 0x5C 64 times;
-        //    >>> Really not necessary
-        // e) obtain K2 by XORing extendedAuthKey with OPAD.
-        // 4) Prepend K2 to the result of the step 3 and calculate MD5 digest
-        //    over it according to [RFC1321].  Take the first 12 octets of the
-        //    final digest - this is Message Authentication Code (MAC).
-        // Instead:
-        // * XOR the key with OPAD
-        for i in 0..KS {
-            ipad[i] ^= self.key[i];
-            opad[i] ^= self.key[i];
-        }
-        // * append whole message
-        let mut ctx1 = D::new();
-        ctx1.update(ipad);
-        ctx1.update(&data);
-        // get digest
-        let d1 = ctx1.finalize();
-        // * append previous digest
-        let mut ctx2 = D::new();
-        ctx2.update(opad);
-        ctx2.update(d1);
-        let d2 = ctx2.finalize();
-        data[offset..offset + SS].copy_from_slice(&d2[..SS]);
         Ok(())
+    }
+    // Convert password to master key
+    pub fn password_to_master(&self, password: &[u8], out: &mut [u8]) {
+        match self {
+            AuthAlgo::Md5 => password_to_master::<Md5>(password, out),
+            AuthAlgo::Sha1 => password_to_master::<Sha1>(password, out),
+            AuthAlgo::Sha224 => password_to_master::<Sha224>(password, out),
+            AuthAlgo::Sha256 => password_to_master::<Sha256>(password, out),
+            AuthAlgo::Sha384 => password_to_master::<Sha384>(password, out),
+            AuthAlgo::Sha512 => password_to_master::<Sha512>(password, out),
+        }
+    }
+    // Convert master key to localized key
+    pub fn localize(&self, key: &[u8], locality: &[u8], out: &mut [u8]) {
+        match self {
+            AuthAlgo::Md5 => localize::<Md5>(key, locality, out),
+            AuthAlgo::Sha1 => localize::<Sha1>(key, locality, out),
+            AuthAlgo::Sha224 => localize::<Sha224>(key, locality, out),
+            AuthAlgo::Sha256 => localize::<Sha256>(key, locality, out),
+            AuthAlgo::Sha384 => localize::<Sha384>(key, locality, out),
+            AuthAlgo::Sha512 => localize::<Sha512>(key, locality, out),
+        }
+    }
+    // Hash data with the algorithm, writing to out.
+    // Returns the digest length.
+    pub(super) fn hash_bytes(&self, data: &[u8], out: &mut [u8]) -> usize {
+        match self {
+            AuthAlgo::Md5 => hash::<Md5>(data, out),
+            AuthAlgo::Sha1 => hash::<Sha1>(data, out),
+            AuthAlgo::Sha224 => hash::<Sha224>(data, out),
+            AuthAlgo::Sha256 => hash::<Sha256>(data, out),
+            AuthAlgo::Sha384 => hash::<Sha384>(data, out),
+            AuthAlgo::Sha512 => hash::<Sha512>(data, out),
+        }
     }
 }

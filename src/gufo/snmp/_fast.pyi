@@ -102,9 +102,12 @@ class SnmpV3ClientSocket:
         engine_id: bytes,
         user_name: str,
         auth_alg: int,
+        auth_key_type: int,
         auth_key: bytes,
         priv_alg: int,
+        priv_key_type: int,
         priv_key: bytes,
+        expansion: int,
         tos: int,
         send_buffer_size: int,
         recv_buffer_size: int,
@@ -114,9 +117,12 @@ class SnmpV3ClientSocket:
         self,
         user_name: str,
         auth_alg: int,
+        auth_key_type: int,
         auth_key: bytes,
         priv_alg: int,
+        priv_key_type: int,
         priv_key: bytes,
+        expansion: int,
     ) -> None: ...
     def get_fd(self) -> int: ...
     def get_engine_id(self) -> bytes: ...

@@ -1,126 +1,168 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: SNMP v3 Auth primitives
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-24, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
-mod blumenthal;
-mod cisco;
 mod digest;
-mod noauth;
-use enum_dispatch::enum_dispatch;
-use md5::Md5;
-use sha1::Sha1;
-use sha2::{Sha224, Sha256, Sha384, Sha512};
+mod expand;
 
 pub use crate::error::{SnmpError, SnmpResult};
-pub use blumenthal::DigestAuthWithBlumenthal;
-pub use cisco::DigestAuthWithCisco;
-pub use digest::DigestAuth;
-pub use noauth::NoAuth;
+pub use expand::{expand_blumenthal, expand_cisco};
 
-pub type Md5AuthKey = DigestAuth<Md5, 16, 12, 64>;
-pub type Md5BlumenthalAuthKey = DigestAuthWithBlumenthal<Md5, 16, 12, 32, 64>;
-pub type Md5CiscoAuthKey = DigestAuthWithCisco<Md5, 16, 12, 32, 64>;
-pub type Sha1AuthKey = DigestAuth<Sha1, 20, 12, 64>;
-pub type Sha1BlumenthalAuthKey = DigestAuthWithBlumenthal<Sha1, 20, 12, 32, 64>;
-pub type Sha1CiscoAuthKey = DigestAuthWithCisco<Sha1, 20, 12, 32, 64>;
-pub type Sha224AuthKey = DigestAuth<Sha224, 28, 16, 64>;
-pub type Sha224BlumenthalAuthKey = DigestAuthWithBlumenthal<Sha224, 28, 16, 32, 64>;
-pub type Sha224CiscoAuthKey = DigestAuthWithCisco<Sha224, 28, 16, 32, 64>;
-pub type Sha256AuthKey = DigestAuth<Sha256, 32, 24, 64>;
-pub type Sha384AuthKey = DigestAuth<Sha384, 48, 32, 128>;
-pub type Sha512AuthKey = DigestAuth<Sha512, 64, 48, 128>;
-
-const ZEROES: [u8; 128] = [0; 128];
-
-#[enum_dispatch(SnmpAuth)]
-pub enum AuthKey {
-    NoAuth(NoAuth),
-    Md5(Md5AuthKey),
-    Md5Blumenthal(Md5BlumenthalAuthKey),
-    Md5Cisco(Md5CiscoAuthKey),
-    Sha1(Sha1AuthKey),
-    Sha1Blumenthal(Sha1BlumenthalAuthKey),
-    Sha1Cisco(Sha1CiscoAuthKey),
-    Sha224(Sha224AuthKey),
-    Sha224Blumenthal(Sha224BlumenthalAuthKey),
-    Sha224Cisco(Sha224CiscoAuthKey),
-    Sha256(Sha256AuthKey),
-    Sha384(Sha384AuthKey),
-    Sha512(Sha512AuthKey),
+// Authentication algorithm
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthAlgo {
+    Md5,
+    Sha1,
+    Sha224,
+    Sha256,
+    Sha384,
+    Sha512,
 }
 
-#[enum_dispatch]
-pub trait SnmpAuth {
-    // Localized key
-    fn as_localized(&mut self, key: &[u8]);
-    // Master key, localized internally
-    fn as_master(&mut self, key: &[u8], locality: &[u8]);
-    // Password, converted to master and localized internally
-    fn as_password(&mut self, password: &[u8], locality: &[u8]);
-    // Convert master key to localized key and write to output
-    fn localize(&self, key: &[u8], locality: &[u8], out: &mut [u8]);
-    // Convert password to master key
-    fn password_to_master(&self, password: &[u8], out: &mut [u8]);
-    // Get key size
-    fn get_key_size(&self) -> usize;
-    // Get slice with key
-    fn get_key(&self) -> &[u8];
-    // Check if method provides auth
-    fn has_auth(&self) -> bool;
-    // Returns zero-filled placeholder
-    fn placeholder(&self) -> &'static [u8];
-    // Sign data in buffer
-    fn sign(&self, data: &mut [u8], offset: usize) -> SnmpResult<()>;
-}
-
-// - - X X    X X X X
-const KT_ALG_MASK: u8 = 0x3f;
-// X X - -    - - - -
-const KT_TYPE_MASK: u8 = 0xc0;
-// 0 0 - -    - - - -
-const KT_PASSWORD: u8 = 0;
-// 0 1 - -    - - - -
-const KT_MASTER: u8 = 0x40;
-// 1 0 - -    - - - -
-const KT_LOCALIZED: u8 = 0x80;
-
-impl AuthKey {
-    pub fn as_key_type(&mut self, alg: u8, key: &[u8], engine_id: &[u8]) -> SnmpResult<()> {
-        if self.has_auth() {
-            match alg & KT_TYPE_MASK {
-                KT_PASSWORD => self.as_password(key, engine_id),
-                KT_MASTER => self.as_master(key, engine_id),
-                KT_LOCALIZED => self.as_localized(key),
-                _ => return Err(SnmpError::InvalidKey),
-            }
+impl AuthAlgo {
+    // Localized key size
+    pub const fn key_size(self) -> usize {
+        match self {
+            AuthAlgo::Md5 => 16,
+            AuthAlgo::Sha1 => 20,
+            AuthAlgo::Sha224 => 28,
+            AuthAlgo::Sha256 => 32,
+            AuthAlgo::Sha384 => 48,
+            AuthAlgo::Sha512 => 64,
         }
-        Ok(())
+    }
+    // Truncated signature size
+    pub const fn sig_size(self) -> usize {
+        match self {
+            AuthAlgo::Md5 => 12,
+            AuthAlgo::Sha1 => 12,
+            AuthAlgo::Sha224 => 16,
+            AuthAlgo::Sha256 => 24,
+            AuthAlgo::Sha384 => 32,
+            AuthAlgo::Sha512 => 48,
+        }
     }
 }
 
-impl TryFrom<u8> for AuthKey {
+impl TryFrom<u8> for AuthAlgo {
     type Error = SnmpError;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Ok(match value & KT_ALG_MASK {
-            0 => AuthKey::NoAuth(NoAuth),
-            1 => AuthKey::Md5(Md5AuthKey::default()),
-            2 => AuthKey::Md5Blumenthal(Md5BlumenthalAuthKey::default()),
-            3 => AuthKey::Md5Cisco(Md5CiscoAuthKey::default()),
-            4 => AuthKey::Sha1(Sha1AuthKey::default()),
-            5 => AuthKey::Sha1Blumenthal(Sha1BlumenthalAuthKey::default()),
-            6 => AuthKey::Sha1Cisco(Sha1CiscoAuthKey::default()),
-            7 => AuthKey::Sha224(Sha224AuthKey::default()),
-            8 => AuthKey::Sha224Blumenthal(Sha224BlumenthalAuthKey::default()),
-            9 => AuthKey::Sha224Cisco(Sha224CiscoAuthKey::default()),
-            10 => AuthKey::Sha256(Sha256AuthKey::default()),
-            11 => AuthKey::Sha384(Sha384AuthKey::default()),
-            12 => AuthKey::Sha512(Sha512AuthKey::default()),
+        // Wire values, stable with the Python contract (user.py AUTH_ALG)
+        Ok(match value {
+            1 => AuthAlgo::Md5,
+            4 => AuthAlgo::Sha1,
+            7 => AuthAlgo::Sha224,
+            10 => AuthAlgo::Sha256,
+            11 => AuthAlgo::Sha384,
+            12 => AuthAlgo::Sha512,
             _ => return Err(SnmpError::InvalidVersion(value)),
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyType {
+    Password,
+    Master,
+    Localized,
+}
+
+impl TryFrom<u8> for KeyType {
+    type Error = SnmpError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        Ok(match value {
+            0 => KeyType::Password,
+            1 => KeyType::Master,
+            2 => KeyType::Localized,
+            _ => return Err(SnmpError::InvalidKey),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyExpansion {
+    None,
+    Blumenthal,
+    Cisco,
+}
+
+impl TryFrom<u8> for KeyExpansion {
+    type Error = SnmpError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        Ok(match value {
+            0 => KeyExpansion::None,
+            1 => KeyExpansion::Blumenthal,
+            2 => KeyExpansion::Cisco,
+            _ => return Err(SnmpError::InvalidKey),
+        })
+    }
+}
+
+const ZEROES: [u8; 48] = [0; 48];
+
+pub struct AuthKey {
+    algo: AuthAlgo,
+    key: [u8; 64],
+    key_len: usize,
+}
+
+impl AuthKey {
+    // Compute the localized key from the raw material
+    pub fn new(
+        algo: AuthAlgo,
+        key_type: KeyType,
+        key: &[u8],
+        engine_id: &[u8],
+    ) -> SnmpResult<Self> {
+        let ks = algo.key_size();
+        let mut loc = [0u8; 64];
+        match key_type {
+            KeyType::Password => {
+                let mut master = [0u8; 64];
+                algo.password_to_master(key, &mut master[..ks]);
+                algo.localize(&master[..ks], engine_id, &mut loc[..ks]);
+            }
+            KeyType::Master => algo.localize(key, engine_id, &mut loc[..ks]),
+            KeyType::Localized => {
+                if key.len() < ks {
+                    return Err(SnmpError::InvalidKey);
+                }
+                loc[..ks].copy_from_slice(&key[..ks]);
+            }
+        }
+        Ok(Self {
+            algo,
+            key: loc,
+            key_len: ks,
+        })
+    }
+    // Authentication algorithm
+    pub fn algo(&self) -> AuthAlgo {
+        self.algo
+    }
+    // Localized key
+    pub fn key(&self) -> &[u8] {
+        &self.key[..self.key_len]
+    }
+    // Returns zero-filled placeholder for auth parameters
+    pub fn placeholder(&self) -> &'static [u8] {
+        match self.algo.sig_size() {
+            12 => &ZEROES[..12],
+            16 => &ZEROES[..16],
+            24 => &ZEROES[..24],
+            32 => &ZEROES[..32],
+            _ => &ZEROES,
+        }
+    }
+    // Sign data in buffer
+    pub fn sign(&self, data: &mut [u8], offset: usize) -> SnmpResult<()> {
+        self.algo.sign(&self.key[..self.key_len], data, offset)
     }
 }
 
@@ -128,46 +170,290 @@ impl TryFrom<u8> for AuthKey {
 mod tests {
     use super::*;
 
+    const PASSWORD: &[u8] = b"maplesyrup";
+    const ENGINE: [u8; 13] = [128, 0, 31, 136, 4, 50, 55, 103, 83, 56, 54, 116, 104];
+
+    // Vectors generated independently with Python's hashlib/hmac
+    const MASTERS: [(AuthAlgo, &[u8]); 6] = [
+        (
+            AuthAlgo::Md5,
+            &[
+                159, 175, 50, 131, 136, 78, 146, 131, 78, 188, 152, 71, 216, 237, 217, 99,
+            ],
+        ),
+        (
+            AuthAlgo::Sha1,
+            &[
+                159, 181, 204, 3, 129, 73, 123, 55, 147, 82, 137, 57, 255, 120, 141, 93, 121, 20,
+                82, 17,
+            ],
+        ),
+        (
+            AuthAlgo::Sha224,
+            &[
+                40, 42, 88, 103, 238, 154, 172, 99, 154, 213, 157, 249, 87, 44, 125, 58, 192, 251,
+                193, 58, 144, 91, 109, 240, 125, 187, 240, 11,
+            ],
+        ),
+        (
+            AuthAlgo::Sha256,
+            &[
+                171, 81, 1, 77, 30, 7, 127, 96, 23, 223, 43, 18, 190, 229, 245, 170, 114, 153, 49,
+                119, 233, 187, 86, 156, 77, 255, 90, 76, 160, 180, 175, 172,
+            ],
+        ),
+        (
+            AuthAlgo::Sha384,
+            &[
+                224, 110, 204, 223, 44, 104, 160, 110, 208, 52, 114, 60, 156, 38, 224, 219, 59,
+                102, 158, 30, 46, 254, 212, 145, 80, 181, 83, 119, 162, 233, 143, 56, 60, 134, 251,
+                131, 104, 87, 68, 70, 84, 178, 135, 201, 63, 81, 255, 100,
+            ],
+        ),
+        (
+            AuthAlgo::Sha512,
+            &[
+                126, 67, 150, 222, 90, 173, 199, 123, 232, 83, 129, 155, 152, 201, 64, 98, 101,
+                179, 169, 195, 124, 195, 23, 101, 105, 132, 122, 78, 79, 111, 186, 99, 221, 58,
+                115, 208, 73, 36, 211, 26, 99, 249, 90, 96, 31, 147, 133, 175, 107, 228, 237, 27,
+                55, 248, 125, 4, 15, 124, 110, 214, 248, 211, 138, 145,
+            ],
+        ),
+    ];
+    const LOCALIZED: [(AuthAlgo, &[u8]); 6] = [
+        (
+            AuthAlgo::Md5,
+            &[
+                169, 167, 14, 64, 159, 136, 195, 22, 229, 5, 175, 148, 248, 41, 153, 0,
+            ],
+        ),
+        (
+            AuthAlgo::Sha1,
+            &[
+                184, 1, 9, 255, 240, 107, 186, 13, 64, 113, 45, 52, 133, 121, 181, 145, 145, 13,
+                111, 52,
+            ],
+        ),
+        (
+            AuthAlgo::Sha224,
+            &[
+                129, 250, 216, 20, 77, 186, 135, 206, 244, 148, 54, 115, 71, 88, 177, 246, 104,
+                145, 83, 219, 34, 2, 173, 171, 212, 149, 91, 202,
+            ],
+        ),
+        (
+            AuthAlgo::Sha256,
+            &[
+                25, 87, 113, 122, 27, 60, 168, 97, 35, 3, 160, 139, 177, 219, 214, 204, 158, 92,
+                17, 121, 190, 178, 141, 161, 15, 131, 151, 233, 199, 52, 78, 83,
+            ],
+        ),
+        (
+            AuthAlgo::Sha384,
+            &[
+                247, 18, 60, 67, 153, 199, 178, 129, 114, 214, 15, 53, 110, 90, 179, 215, 25, 35,
+                60, 32, 79, 126, 76, 41, 140, 232, 188, 19, 188, 47, 141, 23, 229, 35, 211, 232,
+                42, 107, 214, 166, 38, 36, 27, 236, 89, 250, 34, 182,
+            ],
+        ),
+        (
+            AuthAlgo::Sha512,
+            &[
+                23, 170, 32, 222, 147, 236, 249, 152, 214, 243, 53, 90, 155, 109, 202, 166, 2, 62,
+                225, 92, 216, 58, 29, 73, 59, 10, 194, 54, 228, 241, 137, 96, 109, 56, 136, 246,
+                161, 88, 107, 250, 216, 26, 199, 129, 8, 202, 50, 87, 189, 158, 201, 191, 37, 111,
+                211, 44, 248, 47, 55, 221, 133, 125, 57, 92,
+            ],
+        ),
+    ];
+    const SIGS: [(AuthAlgo, &[u8]); 6] = [
+        (
+            AuthAlgo::Md5,
+            &[242, 157, 155, 103, 251, 239, 51, 171, 158, 208, 238, 80],
+        ),
+        (
+            AuthAlgo::Sha1,
+            &[157, 254, 123, 194, 145, 157, 244, 140, 241, 73, 248, 107],
+        ),
+        (
+            AuthAlgo::Sha224,
+            &[
+                41, 236, 204, 244, 237, 222, 31, 144, 76, 15, 173, 202, 182, 170, 155, 87,
+            ],
+        ),
+        (
+            AuthAlgo::Sha256,
+            &[
+                60, 22, 205, 222, 117, 107, 58, 199, 249, 167, 129, 217, 201, 93, 45, 129, 213,
+                160, 195, 237, 131, 113, 8, 248,
+            ],
+        ),
+        (
+            AuthAlgo::Sha384,
+            &[
+                36, 221, 244, 9, 26, 204, 175, 97, 218, 157, 217, 240, 163, 132, 215, 2, 122, 140,
+                166, 57, 62, 200, 65, 166, 226, 229, 227, 128, 162, 224, 57, 55,
+            ],
+        ),
+        (
+            AuthAlgo::Sha512,
+            &[
+                146, 232, 9, 112, 17, 12, 228, 234, 251, 146, 80, 248, 18, 189, 119, 58, 109, 89,
+                71, 229, 17, 44, 26, 137, 109, 221, 79, 93, 140, 62, 141, 161, 11, 166, 49, 125,
+                201, 33, 99, 209, 25, 41, 197, 187, 18, 61, 180, 237,
+            ],
+        ),
+    ];
+
     #[test]
-    fn test_auth_key_try_from() {
-        assert!(matches!(AuthKey::try_from(0), Ok(AuthKey::NoAuth(_))));
-        assert!(matches!(AuthKey::try_from(1), Ok(AuthKey::Md5(_))));
-        assert!(matches!(
-            AuthKey::try_from(2),
-            Ok(AuthKey::Md5Blumenthal(_))
-        ));
-        assert!(matches!(AuthKey::try_from(3), Ok(AuthKey::Md5Cisco(_))));
-        assert!(matches!(AuthKey::try_from(4), Ok(AuthKey::Sha1(_))));
-        assert!(matches!(
-            AuthKey::try_from(5),
-            Ok(AuthKey::Sha1Blumenthal(_))
-        ));
-        assert!(matches!(AuthKey::try_from(6), Ok(AuthKey::Sha1Cisco(_))));
-        assert!(matches!(AuthKey::try_from(7), Ok(AuthKey::Sha224(_))));
-        assert!(matches!(
-            AuthKey::try_from(8),
-            Ok(AuthKey::Sha224Blumenthal(_))
-        ));
-        assert!(matches!(AuthKey::try_from(9), Ok(AuthKey::Sha224Cisco(_))));
-        assert!(matches!(AuthKey::try_from(10), Ok(AuthKey::Sha256(_))));
-        assert!(matches!(AuthKey::try_from(11), Ok(AuthKey::Sha384(_))));
-        assert!(matches!(AuthKey::try_from(12), Ok(AuthKey::Sha512(_))));
+    fn test_algo_try_from() {
+        assert_eq!(AuthAlgo::try_from(1).unwrap(), AuthAlgo::Md5);
+        assert_eq!(AuthAlgo::try_from(4).unwrap(), AuthAlgo::Sha1);
+        assert_eq!(AuthAlgo::try_from(7).unwrap(), AuthAlgo::Sha224);
+        assert_eq!(AuthAlgo::try_from(10).unwrap(), AuthAlgo::Sha256);
+        assert_eq!(AuthAlgo::try_from(11).unwrap(), AuthAlgo::Sha384);
+        assert_eq!(AuthAlgo::try_from(12).unwrap(), AuthAlgo::Sha512);
+        for value in [0, 2, 3, 5, 6, 8, 9, 13, 255] {
+            assert!(AuthAlgo::try_from(value).is_err());
+        }
     }
 
     #[test]
-    fn test_auth_key_try_from_with_key_type() {
-        for value in 0..=12 {
-            for key_type in [KT_PASSWORD, KT_MASTER, KT_LOCALIZED] {
-                assert!(AuthKey::try_from(value | key_type).is_ok());
+    fn test_key_type_try_from() {
+        assert_eq!(KeyType::try_from(0).unwrap(), KeyType::Password);
+        assert_eq!(KeyType::try_from(1).unwrap(), KeyType::Master);
+        assert_eq!(KeyType::try_from(2).unwrap(), KeyType::Localized);
+        assert!(KeyType::try_from(3).is_err());
+    }
+
+    #[test]
+    fn test_key_expansion_try_from() {
+        assert_eq!(KeyExpansion::try_from(0).unwrap(), KeyExpansion::None);
+        assert_eq!(KeyExpansion::try_from(1).unwrap(), KeyExpansion::Blumenthal);
+        assert_eq!(KeyExpansion::try_from(2).unwrap(), KeyExpansion::Cisco);
+        assert!(KeyExpansion::try_from(3).is_err());
+    }
+
+    #[test]
+    fn test_password_to_master() {
+        for (algo, expected) in MASTERS {
+            let ks = expected.len();
+            let mut out = [0u8; 64];
+            algo.password_to_master(PASSWORD, &mut out[..ks]);
+            assert_eq!(&out[..ks], expected, "{algo:?}");
+        }
+    }
+
+    #[test]
+    fn test_localize() {
+        for i in 0..6 {
+            let (_, master) = MASTERS[i];
+            let (algo, expected) = LOCALIZED[i];
+            let ks = expected.len();
+            let mut out = [0u8; 64];
+            algo.localize(master, &ENGINE, &mut out[..ks]);
+            assert_eq!(&out[..ks], expected, "{algo:?}");
+        }
+    }
+
+    #[test]
+    fn test_sign() {
+        for i in 0..6 {
+            let (algo, key) = LOCALIZED[i];
+            let (_, expected) = SIGS[i];
+            let ss = expected.len();
+            let mut data = [0u8; 200];
+            for (i, b) in data.iter_mut().enumerate() {
+                *b = (i % 251) as u8;
             }
+            let offset = 58;
+            algo.sign(key, &mut data, offset).unwrap();
+            assert_eq!(&data[offset..offset + ss], expected, "{algo:?}");
         }
     }
 
     #[test]
-    fn test_auth_key_try_from_invalid() {
-        for value in 13..=KT_ALG_MASK {
-            assert!(AuthKey::try_from(value).is_err());
+    fn test_auth_key_new() {
+        let (algo, master) = MASTERS[0];
+        let (_, loc) = LOCALIZED[0];
+        // From password
+        let key = AuthKey::new(algo, KeyType::Password, PASSWORD, &ENGINE).unwrap();
+        assert_eq!(key.key(), loc);
+        // From master
+        let key = AuthKey::new(algo, KeyType::Master, master, &ENGINE).unwrap();
+        assert_eq!(key.key(), loc);
+        // From localized
+        let key = AuthKey::new(algo, KeyType::Localized, loc, &ENGINE).unwrap();
+        assert_eq!(key.key(), loc);
+        // Localized too short
+        assert!(AuthKey::new(algo, KeyType::Localized, b"short", &ENGINE).is_err());
+    }
+
+    #[test]
+    fn test_auth_key_placeholder() {
+        let expected = [12, 12, 16, 24, 32, 48];
+        for i in 0..6 {
+            let (algo, loc) = LOCALIZED[i];
+            let key = AuthKey::new(algo, KeyType::Localized, loc, &ENGINE).unwrap();
+            assert_eq!(key.placeholder().len(), expected[i]);
+            assert!(key.placeholder().iter().all(|&b| b == 0));
         }
+    }
+
+    #[test]
+    fn test_expand_blumenthal() {
+        let (algo, key) = LOCALIZED[0];
+        let expected = [
+            169, 167, 14, 64, 159, 136, 195, 22, 229, 5, 175, 148, 248, 41, 153, 0, 52, 20, 123,
+            62, 37, 14, 228, 245, 164, 216, 42, 82, 39, 203, 41, 89,
+        ];
+        let mut out = [0u8; 32];
+        expand_blumenthal(algo, key, &mut out);
+        assert_eq!(out, expected);
+        // SHA-1
+        let (algo, key) = LOCALIZED[1];
+        let expected = [
+            184, 1, 9, 255, 240, 107, 186, 13, 64, 113, 45, 52, 133, 121, 181, 145, 145, 13, 111,
+            52, 42, 182, 79, 135, 5, 77, 169, 240, 9, 162, 234, 80,
+        ];
+        expand_blumenthal(algo, key, &mut out);
+        assert_eq!(out, expected);
+        // SHA-224
+        let (algo, key) = LOCALIZED[2];
+        let expected = [
+            129, 250, 216, 20, 77, 186, 135, 206, 244, 148, 54, 115, 71, 88, 177, 246, 104, 145,
+            83, 219, 34, 2, 173, 171, 212, 149, 91, 202, 38, 215, 239, 8,
+        ];
+        expand_blumenthal(algo, key, &mut out);
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn test_expand_cisco() {
+        let (algo, key) = LOCALIZED[0];
+        let expected = [
+            169, 167, 14, 64, 159, 136, 195, 22, 229, 5, 175, 148, 248, 41, 153, 0, 67, 55, 163,
+            156, 78, 31, 19, 50, 80, 66, 83, 82, 197, 105, 145, 41,
+        ];
+        let mut out = [0u8; 32];
+        expand_cisco(algo, key, &ENGINE, &mut out);
+        assert_eq!(out, expected);
+        // SHA-1
+        let (algo, key) = LOCALIZED[1];
+        let expected = [
+            184, 1, 9, 255, 240, 107, 186, 13, 64, 113, 45, 52, 133, 121, 181, 145, 145, 13, 111,
+            52, 194, 120, 192, 33, 98, 113, 46, 209, 98, 82, 78, 90,
+        ];
+        expand_cisco(algo, key, &ENGINE, &mut out);
+        assert_eq!(out, expected);
+        // SHA-224
+        let (algo, key) = LOCALIZED[2];
+        let expected = [
+            129, 250, 216, 20, 77, 186, 135, 206, 244, 148, 54, 115, 71, 88, 177, 246, 104, 145,
+            83, 219, 34, 2, 173, 171, 212, 149, 91, 202, 190, 197, 49, 128,
+        ];
+        expand_cisco(algo, key, &ENGINE, &mut out);
+        assert_eq!(out, expected);
     }
 
     #[test]
@@ -191,12 +477,12 @@ mod tests {
         ];
         let master_key = [117u8, 115, 101, 114, 49, 48, 107, 101, 121]; // user10key
         let engine_id = [128, 0, 31, 136, 4, 50, 55, 103, 83, 56, 54, 116, 100];
-        let mut auth_key = Md5AuthKey::default();
-        auth_key.as_master(&master_key, &engine_id);
-        auth_key.sign(&mut whole_msg, offset)?;
+        let auth = AuthKey::new(AuthAlgo::Md5, KeyType::Master, &master_key, &engine_id)?;
+        auth.sign(&mut whole_msg, offset)?;
         assert_eq!(whole_msg, expected);
         Ok(())
     }
+
     #[test]
     fn test_sha1_sign() -> SnmpResult<()> {
         let mut whole_msg = [
@@ -218,145 +504,9 @@ mod tests {
         ];
         let master_key = [117u8, 115, 101, 114, 50, 48, 107, 101, 121]; // user20key
         let engine_id = [128, 0, 31, 136, 4, 50, 55, 103, 83, 56, 54, 116, 100];
-        let mut auth_key = Sha1AuthKey::default();
-        auth_key.as_master(&master_key, &engine_id);
-        auth_key.sign(&mut whole_msg, offset)?;
+        let auth = AuthKey::new(AuthAlgo::Sha1, KeyType::Master, &master_key, &engine_id)?;
+        auth.sign(&mut whole_msg, offset)?;
         assert_eq!(whole_msg, expected);
         Ok(())
-    }
-    #[test]
-    fn test_md5_from_password() -> SnmpResult<()> {
-        let auth_key = Md5AuthKey::default();
-        let password = b"maplesyrup";
-        let engine_id = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
-        let expected1 = [
-            0x9f, 0xaf, 0x32, 0x83, 0x88, 0x4e, 0x92, 0x83, 0x4e, 0xbc, 0x98, 0x47, 0xd8, 0xed,
-            0xd9, 0x63,
-        ];
-        let expected2 = [
-            0x52, 0x6f, 0x5e, 0xed, 0x9f, 0xcc, 0xe2, 0x6f, 0x89, 0x64, 0xc2, 0x93, 0x07, 0x87,
-            0xd8, 0x2b,
-        ];
-        let mut out1 = [0u8; 16];
-        auth_key.password_to_master(password, &mut out1);
-        assert_eq!(out1, expected1);
-        // localize
-        let mut out2 = [0u8; 16];
-        auth_key.localize(&out1, &engine_id, &mut out2);
-        assert_eq!(out2, expected2);
-        Ok(())
-    }
-    #[test]
-    fn test_sha_from_password() -> SnmpResult<()> {
-        let auth_key = Sha1AuthKey::default();
-        let password = b"maplesyrup";
-        let engine_id = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
-        let expected1 = [
-            0x9f, 0xb5, 0xcc, 0x03, 0x81, 0x49, 0x7b, 0x37, 0x93, 0x52, 0x89, 0x39, 0xff, 0x78,
-            0x8d, 0x5d, 0x79, 0x14, 0x52, 0x11,
-        ];
-        let expected2 = [
-            0x66, 0x95, 0xfe, 0xbc, 0x92, 0x88, 0xe3, 0x62, 0x82, 0x23, 0x5f, 0xc7, 0x15, 0x1f,
-            0x12, 0x84, 0x97, 0xb3, 0x8f, 0x3f,
-        ];
-        let mut out1 = [0u8; 20];
-        auth_key.password_to_master(password, &mut out1);
-        assert_eq!(out1, expected1);
-        let mut out2 = [0u8; 20];
-        auth_key.localize(&out1, &engine_id, &mut out2);
-        assert_eq!(out2, expected2);
-        Ok(())
-    }
-    #[test]
-    fn test_md5_blumenthal_key_expansion() -> SnmpResult<()> {
-        let auth_key = Md5BlumenthalAuthKey::default();
-        let localized_key = [
-            0x52, 0x6f, 0x5e, 0xed, 0x9f, 0xcc, 0xe2, 0x6f, 0x89, 0x64, 0xc2, 0x93, 0x07, 0x87,
-            0xd8, 0x2b,
-        ];
-        let expected = [
-            0x52, 0x6f, 0x5e, 0xed, 0x9f, 0xcc, 0xe2, 0x6f, 0x89, 0x64, 0xc2, 0x93, 0x07, 0x87,
-            0xd8, 0x2b, 0xfa, 0x24, 0xa9, 0x24, 0x67, 0x42, 0x6c, 0x2f, 0x4b, 0x09, 0x19, 0x2b,
-            0xe1, 0x0d, 0xfa, 0xec,
-        ];
-        let mut auth_key = auth_key;
-        auth_key.as_localized(&localized_key);
-        assert_eq!(auth_key.get_key_size(), 32);
-        assert_eq!(auth_key.get_key(), expected);
-        Ok(())
-    }
-
-    #[test]
-    fn test_sha1_blumenthal_key_expansion() -> SnmpResult<()> {
-        let mut auth_key = Sha1BlumenthalAuthKey::default();
-        let localized_key = [
-            0x66, 0x95, 0xfe, 0xbc, 0x92, 0x88, 0xe3, 0x62, 0x82, 0x23, 0x5f, 0xc7, 0x15, 0x1f,
-            0x12, 0x84, 0x97, 0xb3, 0x8f, 0x3f,
-        ];
-        let expected = [
-            0x66, 0x95, 0xfe, 0xbc, 0x92, 0x88, 0xe3, 0x62, 0x82, 0x23, 0x5f, 0xc7, 0x15, 0x1f,
-            0x12, 0x84, 0x97, 0xb3, 0x8f, 0x3f, 0x50, 0x5e, 0x07, 0xeb, 0x9a, 0xf2, 0x55, 0x68,
-            0xfa, 0x1f, 0x5d, 0xbe,
-        ];
-        auth_key.as_localized(&localized_key);
-        assert_eq!(auth_key.get_key_size(), 32);
-        assert_eq!(auth_key.get_key(), expected);
-        Ok(())
-    }
-    #[test]
-    fn test_blumenthal_auth_key_dispatch() -> SnmpResult<()> {
-        let mut md5 = AuthKey::try_from(2)?;
-        let mut sha1 = AuthKey::try_from(5)?;
-        let md5_key = [
-            0x52, 0x6f, 0x5e, 0xed, 0x9f, 0xcc, 0xe2, 0x6f, 0x89, 0x64, 0xc2, 0x93, 0x07, 0x87,
-            0xd8, 0x2b,
-        ];
-        let sha1_key = [
-            0x66, 0x95, 0xfe, 0xbc, 0x92, 0x88, 0xe3, 0x62, 0x82, 0x23, 0x5f, 0xc7, 0x15, 0x1f,
-            0x12, 0x84, 0x97, 0xb3, 0x8f, 0x3f,
-        ];
-        md5.as_localized(&md5_key);
-        sha1.as_localized(&sha1_key);
-        assert_eq!(md5.get_key_size(), 32);
-        assert_eq!(sha1.get_key_size(), 32);
-        Ok(())
-    }
-    #[test]
-    fn test_md5_cisco_key_expansion() {
-        let mut auth = Md5CiscoAuthKey::default();
-        let engine_id = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
-        auth.as_password(b"maplesyrup", &engine_id);
-        assert_eq!(
-            auth.get_key(),
-            &[
-                0x52, 0x6f, 0x5e, 0xed, 0x9f, 0xcc, 0xe2, 0x6f, 0x89, 0x64, 0xc2, 0x93, 0x07, 0x87,
-                0xd8, 0x2b, 0x79, 0xef, 0xf4, 0x4a, 0x90, 0x65, 0x0e, 0xe0, 0xa3, 0xa4, 0x0a, 0xbf,
-                0xac, 0x5a, 0xcc, 0x12,
-            ]
-        );
-    }
-
-    #[test]
-    fn test_sha1_cisco_key_expansion() {
-        let mut auth = Sha1CiscoAuthKey::default();
-        let engine_id = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
-        auth.as_password(b"maplesyrup", &engine_id);
-        assert_eq!(
-            auth.get_key(),
-            &[
-                0x66, 0x95, 0xfe, 0xbc, 0x92, 0x88, 0xe3, 0x62, 0x82, 0x23, 0x5f, 0xc7, 0x15, 0x1f,
-                0x12, 0x84, 0x97, 0xb3, 0x8f, 0x3f, 0x9b, 0x8b, 0x6d, 0x78, 0x93, 0x6b, 0xa6, 0xe7,
-                0xd1, 0x9d, 0xfd, 0x9c,
-            ]
-        );
-    }
-
-    #[test]
-    fn test_cisco_auth_key_dispatch() {
-        let auth = AuthKey::try_from(3).unwrap();
-        assert!(matches!(auth, AuthKey::Md5Cisco(_)));
-
-        let auth = AuthKey::try_from(6).unwrap();
-        assert!(matches!(auth, AuthKey::Sha1Cisco(_)));
     }
 }
