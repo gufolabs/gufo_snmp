@@ -126,6 +126,7 @@ select = [
   "D", # Pydocstyle
   "E", # Pycodestyle Error
   "EM", # flake8-errmsg
+  "EXE", # flake8-executable
   "F", # Pyflakes
   "FLY", # flake8-f-strings
   "FURB", # refurb
