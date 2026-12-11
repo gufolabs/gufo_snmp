@@ -116,6 +116,15 @@ All lint and test commands **must** run inside the devcontainer:
 ./scripts/run-dev pytest --cov --cov-branch --cov-report=xml
 ```
 
+Rust code must be checked, linted, and formatted **before every commit**
+(same rules, also via `run-dev`):
+
+```bash
+./scripts/run-dev cargo check
+./scripts/run-dev cargo clippy --all-targets -- -D warnings
+./scripts/run-dev cargo fmt --check
+```
+
 Direct `pip install`, `pytest`, `ruff`, or `mypy` calls outside the container
 **will fail** (missing dependencies, wrong Python version, no venv). Always
 use `run-dev` as the wrapper.
@@ -144,6 +153,7 @@ use `run-dev` as the wrapper.
 - Google-style docstrings (ruff lints pydocstyle.google)
 - Both mypy strict mode and ruff type linting enabled
 - Double-quote string convention (ruff flake8-quotes.docstring-quotes = "double")
+- Rust code: `cargo check` and `cargo clippy` must be clean and `cargo fmt --check` must pass before committing (run via `./scripts/run-dev`)
 - Every Python/Rust file starts with a banner header: `Gufo SNMP: <what>` + `Copyright (C) 2023-26, Gufo Labs`.
 - **Copyright year:** When modifying a module, update the copyright year in its header (e.g., `# Copyright (C) 2023-26, Gufo Labs`) to the current year, if it has not already been updated for this year.
 - Rust edition: 2024
