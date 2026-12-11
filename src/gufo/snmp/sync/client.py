@@ -128,9 +128,12 @@ class SnmpSession:
                 engine_id or b"",
                 user.name,
                 user.get_auth_alg(),
+                user.get_auth_key_type(),
                 user.get_auth_key(),
                 user.get_priv_alg(),
+                user.get_priv_key_type(),
                 user.get_priv_key(),
+                user.get_key_expansion(),
                 tos,
                 send_buffer,
                 recv_buffer,
@@ -311,9 +314,12 @@ class SnmpSession:
             self._sock.set_keys(
                 self._deferred_user.name,
                 self._deferred_user.get_auth_alg(),
+                self._deferred_user.get_auth_key_type(),
                 self._deferred_user.get_auth_key(),
                 self._deferred_user.get_priv_alg(),
+                self._deferred_user.get_priv_key_type(),
                 self._deferred_user.get_priv_key(),
+                self._deferred_user.get_key_expansion(),
             )
             # Adjust refresh settings
             self._to_refresh = self._deferred_user.require_auth()

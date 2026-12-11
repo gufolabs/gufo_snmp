@@ -66,11 +66,6 @@ class KeyType(IntEnum):
         """Check if the key type has a fixed length."""
         return self.is_master or self.is_localized
 
-    @property
-    def _mask(self) -> int:
-        """Returns algorithm mask."""
-        return self.value << 6
-
 
 class KeyExpansion(IntEnum):
     """
@@ -206,7 +201,7 @@ class BaseAuthKey(BaseKey):
 class Md5Key(BaseAuthKey):
     """MD5 Key."""
 
-    AUTH_ALG = 1  # 2 - Blumenthal, 3 - Cisco
+    AUTH_ALG = 1
     KEY_LENGTH = 16
     SNMPD_PREFIX = "MD5"
 
@@ -214,7 +209,7 @@ class Md5Key(BaseAuthKey):
 class Sha1Key(BaseAuthKey):
     """SHA-1 Key."""
 
-    AUTH_ALG = 4  #  5 - Blumenthal, 6 - Cisco
+    AUTH_ALG = 4
     KEY_LENGTH = 20
     SNMPD_PREFIX = "SHA"
 
@@ -222,7 +217,7 @@ class Sha1Key(BaseAuthKey):
 class Sha224Key(BaseAuthKey):
     """SHA-224 Key."""
 
-    AUTH_ALG = 7  #  8 - Blumenthal, 9 - Cisco
+    AUTH_ALG = 7
     KEY_LENGTH = 28
     SNMPD_PREFIX = "SHA-224"
 
@@ -351,55 +346,72 @@ class User:
         return self.auth_key is not None
 
     def get_auth_alg(self) -> int:
-        """Return the authentication algorithm index with the key type mask.
+        """Return the authentication algorithm index.
 
-        When the privacy key requires more key material than the
-        authentication algorithm provides, the configured key expansion
-        policy is encoded into the algorithm index.
-
-        Algorithm indexes:
+        Algorithms:
 
         * 0 - No auth
         * 1 - MD5
-        * 2 - MD5 with Blumenthal key expansion
-        * 3 - MD5 with Cisco key expansion
         * 4 - SHA-1
-        * 5 - SHA-1 with Blumenthal key expansion
-        * 6 - SHA-1 with Cisco key expansion
-
-        The expansion policy only affects algorithms whose key is shorter
-        than the selected privacy key.
+        * 7 - SHA-224
+        * 10 - SHA-256
+        * 11 - SHA-384
+        * 12 - SHA-512
 
         Returns:
-        Authentication algorithm index with the key type mask applied.
+            Authentication algorithm index.
         """
-        if not self.auth_key:
-            return 0
-        alg = self.auth_key.AUTH_ALG
-        if (
-            self.priv_key
-            and self.priv_key.KEY_LENGTH > self.auth_key.KEY_LENGTH
-        ):
-            alg += self.key_expansion.value
-        return alg | self.auth_key.key_type._mask
+        return self.auth_key.AUTH_ALG if self.auth_key else 0
+
+    def get_auth_key_type(self) -> int:
+        """Return the authentication key type index.
+
+        Returns:
+            Key type index: 0 - password, 1 - master, 2 - localized.
+        """
+        return self.auth_key.key_type.value if self.auth_key else 0
 
     def get_priv_alg(self) -> int:
-        """
-        Privacy algorithm index.
+        """Return the privacy algorithm index.
 
         Algorithms:
+
             * 0 - No privacy
             * 1 - DES
             * 2 - AES-128
             * 3 - AES-192
             * 4 - AES-256
-        KeyType.mask applied
+
+        Returns:
+            Privacy algorithm index.
         """
-        return (
-            self.priv_key.PRIV_ALG | self.priv_key.key_type._mask
-            if self.priv_key
-            else 0
-        )
+        return self.priv_key.PRIV_ALG if self.priv_key else 0
+
+    def get_priv_key_type(self) -> int:
+        """Return the privacy key type index.
+
+        Returns:
+            Key type index: 0 - password, 1 - master, 2 - localized.
+        """
+        return self.priv_key.key_type.value if self.priv_key else 0
+
+    def get_key_expansion(self) -> int:
+        """Return the key expansion policy index, if applicable.
+
+        The expansion policy is applied when the privacy key requires
+        more key material than the authentication algorithm provides.
+
+        Returns:
+            Expansion policy index: 0 - none, 1 - Blumenthal,
+            2 - Cisco/Reeder.
+        """
+        if (
+            self.priv_key
+            and self.auth_key
+            and self.priv_key.KEY_LENGTH > self.auth_key.KEY_LENGTH
+        ):
+            return self.key_expansion.value
+        return 0
 
     def get_auth_key(self) -> bytes:
         """Authentication key."""
