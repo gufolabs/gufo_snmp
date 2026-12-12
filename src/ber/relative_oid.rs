@@ -1,12 +1,14 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: BER RELATIVEE OBJECT IDENTIFIER Class
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
 use super::{BerDecoder, BerHeader, SnmpOid, TAG_RELATIVE_OID, Tag};
+use crate::buf::Arena;
 use crate::error::SnmpResult;
+use std::borrow::Cow;
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct SnmpRelativeOid<'a>(&'a [u8]);
@@ -24,30 +26,33 @@ impl<'a> BerDecoder<'a> for SnmpRelativeOid<'a> {
 
 impl SnmpRelativeOid<'_> {
     /// Apply relative oid to absolute one
-    /// and return normalized absolute oid
-    pub fn normalize<'a>(&self, oid: &SnmpOid) -> SnmpOid<'a> {
+    /// and return normalized absolute oid.
+    /// The result is allocated in the given arena,
+    /// so it must not outlive it.
+    pub fn normalize_in<'a>(&self, oid: &SnmpOid, arena: &'a Arena) -> SnmpResult<SnmpOid<'a>> {
         // Number of subelements
         let rel_si = SnmpRelativeOid::subelements(self.0);
         // Number of subelements in base. First octet holds 2 subidentifiers.
         let base_si = SnmpRelativeOid::subelements(&oid.0[1..]) + 2;
-        //
+        // The result is allocated in one arena slice
         if rel_si < base_si - 2 {
             let offset = SnmpRelativeOid::find_subelement(&oid.0[1..], base_si - rel_si - 2)
                 .unwrap_or(0)
                 + 1;
-            let mut r = Vec::with_capacity(oid.0.len() + self.0.len());
-            r.extend_from_slice(&oid.0[..offset]);
-            r.extend_from_slice(self.0);
-            SnmpOid::from(r)
+            // Base prefix + relative tail
+            let r = arena.alloc_fill(offset + self.0.len(), |d| {
+                d[..offset].copy_from_slice(&oid.0[..offset]);
+                d[offset..].copy_from_slice(self.0);
+            })?;
+            Ok(SnmpOid(Cow::Borrowed(r)))
         } else {
-            // Replace fully
-            // First value is collapsed to one
-            let mut r = Vec::with_capacity(self.0.len() - 1);
-            // Collapse first two values into one octet
-            r.push(self.0[0] * 40 + self.0[1]);
-            // Push others
-            r.extend_from_slice(&self.0[2..]);
-            SnmpOid::from(r)
+            // Replace fully: collapse the first two subidentifiers
+            // into one octet and take the rest of the relative oid
+            let r = arena.alloc_fill(self.0.len() - 1, |d| {
+                d[0] = self.0[0] * 40 + self.0[1];
+                d[1..].copy_from_slice(&self.0[2..]);
+            })?;
+            Ok(SnmpOid(Cow::Borrowed(r)))
         }
     }
     // Calculate number of subelements
@@ -121,7 +126,8 @@ mod test {
     fn test_normalize(base: &str, relative: Vec<u8>, expected: Vec<u8>) -> SnmpResult<()> {
         let oid = SnmpOid::try_from(base)?;
         let rel = SnmpRelativeOid::try_from(relative.as_ref())?;
-        let norm = rel.normalize(&oid);
+        let arena = Arena::default();
+        let norm = rel.normalize_in(&oid, &arena)?;
         assert_eq!(norm.0, expected);
         Ok(())
     }

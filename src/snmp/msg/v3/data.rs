@@ -1,13 +1,13 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: MsgData
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-24, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
 use super::scoped::ScopedPdu;
 use crate::ber::{BerDecoder, BerEncoder, SnmpOctetString, TAG_OCTET_STRING};
-use crate::buf::Buffer;
+use crate::buf::{Arena, Buffer};
 use crate::error::{SnmpError, SnmpResult};
 
 pub enum MsgData<'a> {
@@ -15,10 +15,11 @@ pub enum MsgData<'a> {
     Encrypted(&'a [u8]),
 }
 
-impl<'a> TryFrom<&'a [u8]> for MsgData<'a> {
-    type Error = SnmpError;
-
-    fn try_from(i: &'a [u8]) -> SnmpResult<MsgData<'a>> {
+impl<'a> MsgData<'a> {
+    // Parse the message data, allocating PDU varbinds
+    // in the given arena. The result must
+    // not outlive the arena.
+    pub fn try_from_in(i: &'a [u8], arena: &'a Arena) -> SnmpResult<Self> {
         if i.is_empty() {
             return Err(SnmpError::Incomplete);
         }
@@ -28,7 +29,7 @@ impl<'a> TryFrom<&'a [u8]> for MsgData<'a> {
             MsgData::Encrypted(os.0)
         } else {
             // Plaintext
-            MsgData::Plaintext(ScopedPdu::try_from(i)?)
+            MsgData::Plaintext(ScopedPdu::try_from_in(i, arena)?)
         })
     }
 }

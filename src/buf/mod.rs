@@ -5,6 +5,8 @@
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
+pub mod arena;
 pub mod buffer;
 
+pub use arena::Arena;
 pub use buffer::Buffer;
