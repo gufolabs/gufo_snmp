@@ -269,4 +269,83 @@ mod tests {
         assert_eq!(b.data(), &expected);
         Ok(())
     }
+
+    #[test]
+    fn test_push_tagged() -> SnmpResult<()> {
+        let mut b = Buffer::default();
+        b.push_tagged(TAG_OCTET_STRING, &[1, 2, 3])?;
+        assert_eq!(b.data(), &[4, 3, 1, 2, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_push_overflow() {
+        let mut b = Buffer::default();
+        // A chunk larger than the whole buffer
+        assert!(b.push(&[0u8; MAX_SIZE + 1]).is_err());
+        // Fill to the brim; the next byte fails
+        b.push(&[0u8; MAX_SIZE]).unwrap();
+        assert!(b.is_full());
+        assert!(b.push_u8(1).is_err());
+        assert!(b.push(&[1]).is_err());
+    }
+
+    #[test]
+    fn test_ensure_size() {
+        let b = Buffer::default();
+        assert!(b.ensure_size(MAX_SIZE).is_ok());
+        assert!(b.ensure_size(MAX_SIZE + 1).is_err());
+    }
+
+    #[test]
+    fn test_skip() -> SnmpResult<()> {
+        let mut b = Buffer::default();
+        b.push(&[1, 2, 3])?;
+        // skip reserves one byte in front of the current data
+        // for a tag to be backfilled later
+        b.skip(1);
+        let mut d = b.data().to_vec();
+        d[0] = 0xA0;
+        assert_eq!(d, [0xA0, 1, 2, 3]);
+        // Skip past the front clamps to the base
+        b.skip(MAX_SIZE);
+        assert!(b.is_full());
+        Ok(())
+    }
+
+    #[test]
+    fn test_bookmark() -> SnmpResult<()> {
+        let mut b = Buffer::default();
+        b.push(&[1, 2, 3, 4, 5])?;
+        b.set_bookmark(2);
+        assert_eq!(b.get_bookmark(), 2);
+        b.push(&[9, 9])?;
+        // The bookmark distance grows as the buffer grows
+        assert_eq!(b.get_bookmark(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn test_reset() -> SnmpResult<()> {
+        let mut b = Buffer::default();
+        b.push(&[1, 2, 3])?;
+        b.reset();
+        assert!(b.is_empty());
+        assert_eq!(b.free(), MAX_SIZE);
+        b.push_u8(7)?;
+        assert_eq!(b.data(), &[7]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_as_slice() {
+        // The receive path writes to the slab base, not to
+        // the stack front
+        let mut b = Buffer::default();
+        let slab: &mut [MaybeUninit<u8>] = b.as_mut();
+        for (slot, c) in slab.iter_mut().zip([1u8, 2, 3, 4, 5]) {
+            *slot = MaybeUninit::new(c);
+        }
+        assert_eq!(b.as_slice(5), &[1, 2, 3, 4, 5]);
+    }
 }

@@ -11,14 +11,15 @@ use crate::ber::{
     BerDecoder, SnmpInt, SnmpOid, SnmpRelativeOid, SnmpSequence, TAG_OBJECT_ID, TAG_RELATIVE_OID,
     Tag,
 };
-use crate::error::SnmpError;
+use crate::buf::Arena;
+use crate::error::{SnmpError, SnmpResult};
 
 #[allow(dead_code)]
 pub struct SnmpGetResponse<'a> {
     pub(crate) request_id: i64,
     pub(crate) error_status: u8,
     pub(crate) error_index: u8,
-    pub(crate) vars: Vec<SnmpVar<'a>>,
+    pub(crate) vars: Vec<SnmpVar<'a>, &'a Arena>,
 }
 
 pub struct SnmpVar<'a> {
@@ -26,10 +27,11 @@ pub struct SnmpVar<'a> {
     pub value: SnmpValue<'a>,
 }
 
-impl<'a> TryFrom<&'a [u8]> for SnmpGetResponse<'a> {
-    type Error = SnmpError;
-
-    fn try_from(value: &'a [u8]) -> Result<Self, Self::Error> {
+impl<'a> SnmpGetResponse<'a> {
+    // Parse the GETRESPONSE PDU, allocating the varbind
+    // list (and normalized OIDs) in the given arena.
+    // The result must not outlive the arena.
+    pub fn try_from_in(value: &'a [u8], arena: &'a Arena) -> SnmpResult<Self> {
         // Request id
         let (tail, request_id) = SnmpInt::from_ber(value)?;
         // error status
@@ -42,7 +44,7 @@ impl<'a> TryFrom<&'a [u8]> for SnmpGetResponse<'a> {
             return Err(SnmpError::TrailingData);
         }
         let mut v_tail = vb.0;
-        let mut vars: Vec<SnmpVar> = Vec::new();
+        let mut vars: Vec<SnmpVar, &Arena> = Vec::with_capacity_in(4, arena);
         while !v_tail.is_empty() {
             // Parse enclosing sequence
             let (rest, vs) = SnmpSequence::from_ber(v_tail)?;
@@ -56,7 +58,7 @@ impl<'a> TryFrom<&'a [u8]> for SnmpGetResponse<'a> {
                     }
                     // Parse relative oid
                     let (t, r_oid) = SnmpRelativeOid::from_ber(vs.0)?;
-                    let oid = r_oid.normalize(&vars[vars.len() - 1].oid);
+                    let oid = r_oid.normalize_in(&vars[vars.len() - 1].oid, arena)?;
                     // Apply relative oid
                     (t, oid)
                 }
@@ -76,9 +78,6 @@ impl<'a> TryFrom<&'a [u8]> for SnmpGetResponse<'a> {
             vars,
         })
     }
-}
-
-impl<'a> SnmpGetResponse<'a> {
     pub fn check_error(&self) -> Result<(), SnmpError> {
         match self.error_status {
             ERR_AUTHORIZATION_ERROR => Err(SnmpError::AuthenticationFailed),

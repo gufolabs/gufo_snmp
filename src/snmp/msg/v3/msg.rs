@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: SNMP v3 Message
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-24, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 use super::data::MsgData;
@@ -9,7 +9,7 @@ use super::usm::UsmParameters;
 use crate::ber::{
     BerDecoder, BerEncoder, SnmpInt, SnmpOctetString, SnmpSequence, TAG_INT, TAG_OCTET_STRING,
 };
-use crate::buf::Buffer;
+use crate::buf::{Arena, Buffer};
 use crate::error::{SnmpError, SnmpResult};
 use crate::snmp::SNMP_V3;
 
@@ -33,10 +33,11 @@ const FLAG_REPORT: u8 = 4;
 const FLAG_PRIV: u8 = 2;
 const FLAG_AUTH: u8 = 1;
 
-impl<'a> TryFrom<&'a [u8]> for SnmpV3Message<'a> {
-    type Error = SnmpError;
-
-    fn try_from(i: &'a [u8]) -> SnmpResult<SnmpV3Message<'a>> {
+impl<'a> SnmpV3Message<'a> {
+    // Parse the message, allocating PDU varbinds
+    // in the given arena. The result must
+    // not outlive the arena.
+    pub fn try_from_in(i: &'a [u8], arena: &'a Arena) -> SnmpResult<Self> {
         // Top-level sequence
         let (tail, envelope) = SnmpSequence::from_ber(i)?;
         if !tail.is_empty() {
@@ -79,7 +80,7 @@ impl<'a> TryFrom<&'a [u8]> for SnmpV3Message<'a> {
             flag_priv: (flags & FLAG_PRIV) != 0,
             flag_report: (flags & FLAG_REPORT) != 0,
             usm,
-            data: MsgData::try_from(tail)?,
+            data: MsgData::try_from_in(tail, arena)?,
         })
     }
 }
@@ -149,7 +150,8 @@ mod tests {
             0x91, 0xc8, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x30, 0x00,
         ];
         let vars: Vec<SnmpOid> = vec![];
-        let msg = SnmpV3Message::try_from(data.as_ref())?;
+        let arena = Arena::default();
+        let msg = SnmpV3Message::try_from_in(data.as_ref(), &arena)?;
         // Analyze global header
         assert_eq!(msg.msg_id, 37320);
         assert!(!msg.flag_auth);

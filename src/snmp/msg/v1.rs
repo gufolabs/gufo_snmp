@@ -1,13 +1,13 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: SNMP v1 Message
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-24, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 use crate::ber::{
     BerDecoder, BerEncoder, SnmpInt, SnmpOctetString, SnmpSequence, TAG_INT, TAG_OCTET_STRING,
 };
-use crate::buf::Buffer;
+use crate::buf::{Arena, Buffer};
 use crate::error::{SnmpError, SnmpResult};
 use crate::snmp::SNMP_V1;
 use crate::snmp::pdu::SnmpPdu;
@@ -19,10 +19,11 @@ pub struct SnmpV1Message<'a> {
 
 const V1_BER: [u8; 3] = [TAG_INT, 1, SNMP_V1];
 
-impl<'a> TryFrom<&'a [u8]> for SnmpV1Message<'a> {
-    type Error = SnmpError;
-
-    fn try_from(i: &'a [u8]) -> SnmpResult<SnmpV1Message<'a>> {
+impl<'a> SnmpV1Message<'a> {
+    // Parse the message, allocating PDU varbinds
+    // in the given arena. The result must
+    // not outlive the arena.
+    pub fn try_from_in(i: &'a [u8], arena: &'a Arena) -> SnmpResult<Self> {
         // Top-level sequence
         let (tail, envelope) = SnmpSequence::from_ber(i)?;
         if !tail.is_empty() {
@@ -37,7 +38,7 @@ impl<'a> TryFrom<&'a [u8]> for SnmpV1Message<'a> {
         // Parse community
         let (tail, community) = SnmpOctetString::from_ber(tail)?;
         // Parse PDU
-        let pdu = SnmpPdu::try_from(tail)?;
+        let pdu = SnmpPdu::try_from_in(tail, arena)?;
         //
         Ok(SnmpV1Message {
             community: community.0,
@@ -78,7 +79,8 @@ mod tests {
             SnmpOid::try_from("1.3.6.1.2.1.1.3")?,
             SnmpOid::try_from("1.3.6.1.2.1.1.2")?,
         ];
-        let msg = SnmpV1Message::try_from(data.as_ref())?;
+        let arena = Arena::default();
+        let msg = SnmpV1Message::try_from_in(data.as_ref(), &arena)?;
         // community == public
         assert_eq!(msg.community, [0x70u8, 0x75, 0x62, 0x6c, 0x69, 0x63]);
         // Analyze PDU
@@ -107,7 +109,8 @@ mod tests {
             6, 7, 43, 6, 1, 2, 1, 1, 6, // Oid 1.3.6.1.2.1.1.6
             129, 0, // NoSuchObject
         ];
-        let msg = SnmpV1Message::try_from(data.as_ref())?;
+        let arena = Arena::default();
+        let msg = SnmpV1Message::try_from_in(data.as_ref(), &arena)?;
         // community == public
         assert_eq!(msg.community, [0x70u8, 0x75, 0x62, 0x6c, 0x69, 0x63]);
         //
@@ -140,7 +143,8 @@ mod tests {
             6, 8, 43, 6, 1, 2, 1, 1, 6, 0, // OID 1.3.6.1.2.1.1.6.0
             4, 14, 71, 117, 102, 111, 32, 83, 78, 77, 80, 32, 84, 101, 115, 116, // String
         ];
-        let msg = SnmpV1Message::try_from(data.as_ref())?;
+        let arena = Arena::default();
+        let msg = SnmpV1Message::try_from_in(data.as_ref(), &arena)?;
         // community == public
         assert_eq!(msg.community, [0x70u8, 0x75, 0x62, 0x6c, 0x69, 0x63]);
         //
@@ -190,7 +194,8 @@ mod tests {
             4, 23, 116, 101, 115, 116, 32, 60, 116, 101, 115, 116, 64, 101, 120, 97, 109, 112, 108,
             101, 46, 99, 111, 109, 62, // OCTET STRING
         ];
-        let msg = SnmpV1Message::try_from(data.as_ref())?;
+        let arena = Arena::default();
+        let msg = SnmpV1Message::try_from_in(data.as_ref(), &arena)?;
         // community == public
         assert_eq!(msg.community, [0x70u8, 0x75, 0x62, 0x6c, 0x69, 0x63]);
         //
@@ -258,7 +263,8 @@ mod tests {
             4, 23, 116, 101, 115, 116, 32, 60, 116, 101, 115, 116, 64, 101, 120, 97, 109, 112, 108,
             101, 46, 99, 111, 109, 62, // OCTET STRING
         ];
-        let msg = SnmpV1Message::try_from(data.as_ref())?;
+        let arena = Arena::default();
+        let msg = SnmpV1Message::try_from_in(data.as_ref(), &arena)?;
         // community == public
         assert_eq!(msg.community, [0x70u8, 0x75, 0x62, 0x6c, 0x69, 0x63]);
         //

@@ -9,7 +9,7 @@ mod aes;
 mod des;
 
 use crate::ber::BerEncoder;
-use crate::buf::Buffer;
+use crate::buf::{Arena, Buffer};
 use crate::error::{SnmpError, SnmpResult};
 use crate::snmp::msg::v3::{ScopedPdu, UsmParameters};
 use rand::Rng;
@@ -152,12 +152,16 @@ impl PrivKey {
             }
         }
     }
-    // Decrypt the scoped PDU into the scratch buffer
+    // Decrypt the scoped PDU into the scratch
+    // buffer, allocating parsed varbinds in the
+    // given arena. The result must not outlive
+    // the arena.
     pub fn decrypt<'b>(
         &self,
         data: &[u8],
         usm: &UsmParameters<'_>,
         buf: &'b mut Buffer,
+        arena: &'b Arena,
     ) -> SnmpResult<ScopedPdu<'b>> {
         match self {
             PrivKey::NoPriv => Err(SnmpError::NotImplemented),
@@ -174,7 +178,7 @@ impl PrivKey {
                 buf.skip(data.len());
                 let b = buf.data_mut();
                 des::decrypt_cbc(&key[..8], &iv, data, b)?;
-                ScopedPdu::try_from(buf.data())
+                ScopedPdu::try_from_in(buf.data(), arena)
             }
             PrivKey::Aes { key, key_len, .. } => {
                 // IV: boots | time | salt
@@ -189,7 +193,7 @@ impl PrivKey {
                 buf.skip(data.len());
                 let b = buf.data_mut();
                 aes::decrypt_cfb(*key_len, &key[..*key_len], &iv, data, b)?;
-                ScopedPdu::try_from(buf.data())
+                ScopedPdu::try_from_in(buf.data(), arena)
             }
         }
     }
@@ -263,7 +267,8 @@ mod tests {
             privacy_params: params,
         };
         let mut dec = Buffer::default();
-        let scoped = dec_key.decrypt(data, &usm, &mut dec)?;
+        let arena = Arena::default();
+        let scoped = dec_key.decrypt(data, &usm, &mut dec, &arena)?;
         match scoped.pdu {
             SnmpPdu::GetRequest(pdu) => {
                 assert_eq!(pdu.request_id, 99);
