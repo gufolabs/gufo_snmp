@@ -311,12 +311,220 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_fresh_arena() {
+        // `const` construction (enables `static` usage)
+        static A: Arena = Arena::new();
+        assert!(A.is_empty());
+        assert_eq!(A.len(), 0);
+        assert_eq!(A.chunk_count(), 0);
+        // reset on an empty arena is a no-op
+        let a = Arena::new();
+        a.reset();
+        a.reset();
+        assert!(a.is_empty());
+        assert_eq!(a.chunk_count(), 0);
+    }
+
+    #[test]
     fn test_alloc_fill() -> SnmpResult<()> {
         let a = Arena::default();
         let s1 = a.alloc_fill(4, |d| d.copy_from_slice(&[1, 2, 3, 4]))?;
         let s2 = a.alloc_fill(2, |d| d.copy_from_slice(&[9, 8]))?;
         assert_eq!(s1, [1, 2, 3, 4]);
         assert_eq!(s2, [9, 8]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_alloc_fill_zero() -> SnmpResult<()> {
+        let a = Arena::default();
+        let s = a.alloc_fill(0, |_| ())?;
+        assert!(s.is_empty());
+        assert_eq!(a.len(), 0);
+        // A zero-length allocation must not disturb the next one
+        let s2 = a.alloc_fill(4, |d| d.copy_from_slice(&[1, 2, 3, 4]))?;
+        assert_eq!(s2, [1, 2, 3, 4]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_alignment() {
+        // First allocation in a fresh chunk, high alignment
+        let a = Arena::default();
+        let p = (&a)
+            .allocate(Layout::from_size_align(16, 16).unwrap())
+            .unwrap();
+        assert_eq!((p.as_ptr() as *const u8).align_offset(16), 0);
+        // Interleaved alignments after cursor-misaligning sizes
+        let layouts = [
+            Layout::from_size_align(1, 1).unwrap(),
+            Layout::from_size_align(3, 2).unwrap(),
+            Layout::from_size_align(7, 4).unwrap(),
+            Layout::from_size_align(9, 8).unwrap(),
+            Layout::from_size_align(11, 16).unwrap(),
+            Layout::from_size_align(100, 1).unwrap(),
+        ];
+        for _ in 0..32 {
+            for l in &layouts {
+                let p = (&a).allocate(*l).unwrap();
+                assert_eq!((p.as_ptr() as *const u8).align_offset(l.align()), 0);
+            }
+        }
+        // A 16-byte-aligned type through `Vec`
+        #[repr(align(16))]
+        #[allow(dead_code)]
+        struct A16(u64);
+        let mut v: Vec<A16, &Arena> = Vec::new_in(&a);
+        v.push(A16(0));
+        assert_eq!(v.as_ptr().align_offset(16), 0);
+    }
+
+    #[test]
+    fn test_no_overlap() {
+        // Deterministic pseudo-random pattern; no two live
+        // regions of one epoch may overlap (this is the
+        // regression test for the stale-cursor bug, where a
+        // new allocation was handed the same region as a
+        // still-live one).
+        let a = Arena::default();
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut regions: Vec<(*const u8, usize)> = Vec::new();
+        let mut fills: Vec<(*const u8, usize)> = Vec::new();
+        let mut v: Vec<u8, &Arena> = Vec::new_in(&a);
+        for i in 0..512u32 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let size = ((seed >> 33) as usize) % 64;
+            let (p, n) = if i % 7 == 0 {
+                // Grow a vec in the arena; a new buffer
+                // (only on grow) must not overlap earlier
+                // regions (abandoned old ones included)
+                let cap = v.capacity();
+                v.push(i as u8);
+                if v.capacity() == cap {
+                    continue;
+                }
+                (v.as_ptr(), v.capacity())
+            } else {
+                let s = a.alloc_fill(size, |d| d.fill(0xa5)).unwrap();
+                fills.push((s.as_ptr(), s.len()));
+                (s.as_ptr(), s.len())
+            };
+            for &(q, m) in &regions {
+                assert!(
+                    p as usize >= q as usize + m || q as usize >= p as usize + n,
+                    "overlap: ({p:p}, {n}) vs ({q:p}, {m})"
+                );
+            }
+            regions.push((p, n));
+        }
+        // The vec is intact
+        assert_eq!(v.len(), 74);
+        for (k, x) in v.iter().enumerate() {
+            assert_eq!(*x, (k * 7) as u8);
+        }
+        // Every fill region is still intact
+        for &(p, n) in &fills {
+            // SAFETY: arena regions stay live until `reset`
+            let s = unsafe { std::slice::from_raw_parts(p, n) };
+            assert!(s.iter().all(|&c| c == 0xa5));
+        }
+    }
+
+    #[test]
+    fn test_len_accounting() {
+        let a = Arena::default();
+        // Contiguous align-1 stream: exact accounting
+        let _ = a.alloc_fill(4, |_| ()).unwrap();
+        assert_eq!(a.len(), 4);
+        let _ = a.alloc_fill(2, |_| ()).unwrap();
+        assert_eq!(a.len(), 6);
+        // A u64 at offset 6: alignment slack 2, region 8
+        let mut p = (&a)
+            .allocate(Layout::from_size_align(8, 8).unwrap())
+            .unwrap();
+        assert_eq!(a.len(), 6 + 2 + 8);
+        // SAFETY: `allocate` returned a valid, aligned 8-byte region
+        unsafe { p.as_mut() }.copy_from_slice(&[0u8; 8]);
+    }
+
+    #[test]
+    fn test_reset_keeps_largest() {
+        let a = Arena::default();
+        a.alloc_fill(4_000, |_| ()).unwrap(); // 4 KiB chunk
+        a.alloc_fill(20_000, |_| ()).unwrap(); // 20 KiB chunk
+        a.alloc_fill(30_000, |_| ()).unwrap(); // 30 KiB chunk
+        assert_eq!(a.chunk_count(), 3);
+        a.reset();
+        assert_eq!(a.chunk_count(), 1);
+        assert!(a.is_empty());
+        // The kept chunk fits a 30 KiB allocation
+        let s = a.alloc_fill(30_000, |d| d.fill(1)).unwrap();
+        assert_eq!(a.chunk_count(), 1);
+        assert_eq!(s[0], 1);
+        assert_eq!(s[29_999], 1);
+        // A 40 KiB allocation does not fit: a chunk appends
+        a.alloc_fill(40_000, |_| ()).unwrap();
+        assert_eq!(a.chunk_count(), 2);
+    }
+
+    #[test]
+    fn test_epoch_reuse_same_base() {
+        let a = Arena::default();
+        let s1 = a.alloc_fill(16, |d| d.fill(1)).unwrap();
+        let p1 = s1.as_ptr();
+        a.reset();
+        let s2 = a.alloc_fill(16, |d| d.fill(2)).unwrap();
+        // The first allocation of the new epoch reuses the
+        // same chunk from its base
+        assert_eq!(s2.as_ptr(), p1);
+        assert_eq!(s2, [2; 16]);
+    }
+
+    #[test]
+    fn test_exact_chunk_fit() -> SnmpResult<()> {
+        let a = Arena::default();
+        // The first chunk reserves ALIGN beyond MIN_SIZE, so
+        // 4096 + 8 fits exactly and the next byte does not
+        let s1 = a.alloc_fill(4096, |d| d.fill(1))?;
+        assert_eq!(a.chunk_count(), 1);
+        let _ = a.alloc_fill(8, |d| d.fill(2))?;
+        assert_eq!(a.chunk_count(), 1);
+        let _ = a.alloc_fill(9, |d| d.fill(3))?;
+        assert_eq!(a.chunk_count(), 2);
+        assert_eq!(s1[4095], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_large_allocations() {
+        let a = Arena::default();
+        let s1 = a.alloc_fill(100_000, |d| d.fill(3)).unwrap();
+        assert_eq!(s1.len(), 100_000);
+        let s2 = a.alloc_fill(100_000, |d| d.fill(4)).unwrap();
+        assert_eq!(a.chunk_count(), 2);
+        assert_eq!(s1[99_999], 3);
+        assert_eq!(s2[0], 4);
+        a.reset();
+        assert_eq!(a.chunk_count(), 1);
+    }
+
+    #[test]
+    fn test_many_small() -> SnmpResult<()> {
+        let a = Arena::default();
+        let mut first: Option<&[u8]> = None;
+        for i in 0..1000u32 {
+            let s = a.alloc_fill(32, |d| d.fill(i as u8))?;
+            if first.is_none() {
+                first = Some(s);
+            }
+        }
+        // 32 KiB total, exact accounting (no alignment slack)
+        assert_eq!(a.len(), 32_000);
+        assert!(a.chunk_count() >= 8);
+        // The first region survived every chunk append
+        assert!(first.unwrap().iter().all(|&c| c == 0));
         Ok(())
     }
 
@@ -335,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn test_reset() {
+    fn test_reset_reuse() {
         let a = Arena::default();
         let mut v: Vec<u8, &Arena> = Vec::new_in(&a);
         v.resize(1000, 7);
@@ -364,6 +572,69 @@ mod tests {
         }
         assert!(a.len() >= 20000);
         assert!(a.chunk_count() >= 2);
+    }
+
+    #[test]
+    fn test_vec_drop_does_not_reclaim() {
+        let a = Arena::default();
+        {
+            let mut v: Vec<u8, &Arena> = Vec::new_in(&a);
+            v.resize(1000, 7);
+        }
+        // Dropping the vec is a no-op: the region stays
+        // reserved until reset
+        let len_after_drop = a.len();
+        assert!(len_after_drop >= 1000);
+        a.reset();
+        assert!(a.is_empty());
+    }
+
+    #[test]
+    fn test_vec_shrink() {
+        let a = Arena::default();
+        let mut v: Vec<u32, &Arena> = Vec::new_in(&a);
+        for i in 0..500u32 {
+            v.push(i);
+        }
+        v.truncate(10);
+        v.shrink_to_fit();
+        // Data is intact no matter what std decides about
+        // the buffer size
+        assert_eq!(v.len(), 10);
+        for (k, x) in v.iter().enumerate() {
+            assert_eq!(*x, k as u32);
+        }
+    }
+
+    #[test]
+    fn test_epochs() {
+        let a = Arena::default();
+        for epoch in 0..4u32 {
+            let mut v: Vec<u8, &Arena> = Vec::new_in(&a);
+            for i in 0..3000u32 {
+                if i % 3 == 0 {
+                    let s = a.alloc_fill(16, |d| d.fill(epoch as u8)).unwrap();
+                    assert_eq!(s[0], epoch as u8);
+                    assert_eq!(s[15], epoch as u8);
+                }
+                v.push((i % 251) as u8);
+            }
+            assert_eq!(v.len(), 3000);
+            a.reset();
+            // Each epoch keeps a single chunk
+            assert_eq!(a.chunk_count(), 1);
+        }
+    }
+
+    #[test]
+    fn test_drop_many_chunks() {
+        // Drop must release every chunk (code-path check)
+        let a = Arena::default();
+        for _ in 0..3 {
+            a.alloc_fill(20_000, |_| ()).unwrap();
+        }
+        assert_eq!(a.chunk_count(), 3);
+        drop(a);
     }
 
     #[test]

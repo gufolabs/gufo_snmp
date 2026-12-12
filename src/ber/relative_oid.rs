@@ -123,6 +123,10 @@ mod test {
     #[test_case("1.3.6.1.2.1.2.2.1.10.11", vec![11,10], vec![43, 6, 1, 2, 1, 2, 2, 1, 11, 10]; "Two elements")]
     #[test_case("1.3.6.1.2", vec![1,3,6,1,2], vec![43,6,1,2]; "Replace same")]
     #[test_case("1.3.6.1.2", vec![1,3,6,2,1,5], vec![43,6,2,1,5]; "Replace all")]
+    #[test_case("1.3.6.1.2", vec![2,1], vec![43,6,2,1]; "One past base")]
+    #[test_case("1.3.6.1.4.1.8072.1", vec![2,1], vec![43,6,1,4,1,2,1]; "Split long element")]
+    #[test_case("1.3.6.1.2", vec![1,3,0x81,0xF3,0x38], vec![43,0x81,0xF3,0x38]; "Long relative")]
+    #[test_case("1.3.6.1.2", vec![2,1,3], vec![81,3]; "Replace longer")]
     fn test_normalize(base: &str, relative: Vec<u8>, expected: Vec<u8>) -> SnmpResult<()> {
         let oid = SnmpOid::try_from(base)?;
         let rel = SnmpRelativeOid::try_from(relative.as_ref())?;

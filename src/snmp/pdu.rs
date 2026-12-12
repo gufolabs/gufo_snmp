@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: SNMP PDU
 // ------------------------------------------------------------------------
-// Copyright (C) 2023, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -84,5 +84,92 @@ impl SnmpPdu<'_> {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ber::SnmpOid;
+
+    #[test]
+    fn test_unknown_pdu() {
+        let arena = Arena::default();
+        // Context-constructed tag 3 (0xA3) is not a known
+        // PDU type
+        let data = [0xA3u8, 0x02, 0x00, 0x00];
+        assert!(matches!(
+            SnmpPdu::try_from_in(&data, &arena),
+            Err(SnmpError::UnknownPdu)
+        ));
+    }
+
+    #[test]
+    fn test_get_roundtrip() -> SnmpResult<()> {
+        let arena = Arena::default();
+        let req = SnmpGet {
+            request_id: 1,
+            vars: vec![SnmpOid::try_from("1.3.6.1.2.1.1")?],
+        };
+        let mut buf = Buffer::default();
+        SnmpPdu::GetRequest(req).push_ber(&mut buf)?;
+        let pdu = SnmpPdu::try_from_in(buf.data(), &arena)?;
+        match pdu {
+            SnmpPdu::GetRequest(g) => {
+                assert_eq!(g.request_id, 1);
+                assert_eq!(g.vars.len(), 1);
+                assert_eq!(g.vars[0].0.as_ref(), &[43, 6, 1, 2, 1, 1]);
+            }
+            _ => panic!("expected GetRequest"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_getnext_roundtrip() -> SnmpResult<()> {
+        let arena = Arena::default();
+        let req = SnmpGet {
+            request_id: 42,
+            vars: vec![
+                SnmpOid::try_from("1.3.6.1")?,
+                SnmpOid::try_from("1.3.6.1.6.3")?,
+            ],
+        };
+        let mut buf = Buffer::default();
+        SnmpPdu::GetNextRequest(req).push_ber(&mut buf)?;
+        let pdu = SnmpPdu::try_from_in(buf.data(), &arena)?;
+        match pdu {
+            SnmpPdu::GetNextRequest(g) => {
+                assert_eq!(g.request_id, 42);
+                assert_eq!(g.vars.len(), 2);
+                assert_eq!(g.vars[1].0.as_ref(), &[43, 6, 1, 6, 3]);
+            }
+            _ => panic!("expected GetNextRequest"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_getbulk_roundtrip() -> SnmpResult<()> {
+        let arena = Arena::default();
+        let req = SnmpGetBulk {
+            request_id: 7,
+            non_repeaters: 1,
+            max_repetitions: 10,
+            vars: vec![SnmpOid::try_from("1.3.6.1.2")?],
+        };
+        let mut buf = Buffer::default();
+        SnmpPdu::GetBulkRequest(req).push_ber(&mut buf)?;
+        let pdu = SnmpPdu::try_from_in(buf.data(), &arena)?;
+        match pdu {
+            SnmpPdu::GetBulkRequest(g) => {
+                assert_eq!(g.request_id, 7);
+                assert_eq!(g.non_repeaters, 1);
+                assert_eq!(g.max_repetitions, 10);
+                assert_eq!(g.vars.len(), 1);
+            }
+            _ => panic!("expected GetBulkRequest"),
+        }
+        Ok(())
     }
 }
