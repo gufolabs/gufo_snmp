@@ -5,7 +5,7 @@
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
-use crate::buf::Buffer;
+use crate::buf::{Arena, Buffer};
 use crate::reqid::RequestId;
 use crate::snmp::op::GetIter;
 use crate::snmp::pdu::SnmpPdu;
@@ -21,17 +21,27 @@ pub(crate) type ToPy = for<'p, 'd, 'i> fn(
     Python<'p>,
 ) -> PyResult<Bound<'p, PyAny>>;
 
-/// Run `f` on the session buffer.
+/// Run `f` on the session buffer and arena.
 ///
-/// The buffer is reset before the operation and after it (the trailing
-/// reset also covers error paths). `Buffer` is a bump slab, so a reset
-/// is a single pointer store and it does not touch the memory itself.
-/// The closure must not return references into the buffer: the buffer
-/// belongs to the currently running operation only.
-pub(crate) fn with_buf<R>(buf: &mut Buffer, f: impl FnOnce(&mut Buffer) -> R) -> R {
+/// Both are reset before the operation and after it (the trailing
+/// reset also covers error paths). `Buffer` is a bump slab and
+/// `Arena` a bump arena, so a reset is a single cursor store and
+/// does not touch the memory itself. The closure must not return
+/// references into the buffer or the arena: they belong to the
+/// currently running operation only. The arena backs per-response
+/// allocations (varbind lists and normalized OIDs), so each `recv`
+/// operation frees its scratch memory by the trailing `Arena::reset`
+/// instead of a heap `free` per allocation.
+pub(crate) fn with_buf<R>(
+    buf: &mut Buffer,
+    arena: &Arena,
+    f: impl FnOnce(&mut Buffer, &Arena) -> R,
+) -> R {
     buf.reset();
-    let r = f(buf);
+    arena.reset();
+    let r = f(buf, arena);
     buf.reset();
+    arena.reset();
     r
 }
 

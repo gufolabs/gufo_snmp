@@ -13,7 +13,7 @@ use super::{
     PDU_GET_BULK_REQUEST, PDU_GET_REQUEST, PDU_GET_RESPONSE, PDU_GETNEXT_REQUEST, PDU_REPORT,
 };
 use crate::ber::{BerDecoder, BerEncoder, SnmpOption};
-use crate::buf::Buffer;
+use crate::buf::{Arena, Buffer};
 use crate::error::{SnmpError, SnmpResult};
 use crate::reqid::RequestId;
 
@@ -26,15 +26,18 @@ pub enum SnmpPdu<'a> {
     Report(SnmpReport<'a>),
 }
 
-impl<'a> TryFrom<&'a [u8]> for SnmpPdu<'a> {
-    type Error = SnmpError;
-
-    fn try_from(value: &'a [u8]) -> Result<Self, Self::Error> {
+impl<'a> SnmpPdu<'a> {
+    // Parse PDU, allocating response varbinds
+    // in the given arena. The result must
+    // not outlive the arena.
+    pub fn try_from_in(value: &'a [u8], arena: &'a Arena) -> SnmpResult<Self> {
         let (_, opt) = SnmpOption::from_ber(value)?;
         Ok(match opt.tag {
             PDU_GET_REQUEST => SnmpPdu::GetRequest(SnmpGet::try_from(opt.value)?),
             PDU_GETNEXT_REQUEST => SnmpPdu::GetNextRequest(SnmpGet::try_from(opt.value)?),
-            PDU_GET_RESPONSE => SnmpPdu::GetResponse(SnmpGetResponse::try_from(opt.value)?),
+            PDU_GET_RESPONSE => {
+                SnmpPdu::GetResponse(SnmpGetResponse::try_from_in(opt.value, arena)?)
+            }
             PDU_GET_BULK_REQUEST => SnmpPdu::GetBulkRequest(SnmpGetBulk::try_from(opt.value)?),
             PDU_REPORT => SnmpPdu::Report(SnmpReport::try_from(opt.value)?),
             _ => return Err(SnmpError::UnknownPdu),

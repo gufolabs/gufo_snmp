@@ -1,13 +1,13 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: Scoped PDU
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-24, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
 use crate::ber::{BerDecoder, BerEncoder, SnmpOctetString, SnmpSequence, TAG_OCTET_STRING};
-use crate::buf::Buffer;
-use crate::error::{SnmpError, SnmpResult};
+use crate::buf::{Arena, Buffer};
+use crate::error::SnmpResult;
 use crate::snmp::pdu::SnmpPdu;
 
 pub struct ScopedPdu<'a> {
@@ -17,10 +17,11 @@ pub struct ScopedPdu<'a> {
 
 const EMPTY_BER: [u8; 2] = [TAG_OCTET_STRING, 0];
 
-impl<'a> TryFrom<&'a [u8]> for ScopedPdu<'a> {
-    type Error = SnmpError;
-
-    fn try_from(i: &'a [u8]) -> SnmpResult<ScopedPdu<'a>> {
+impl<'a> ScopedPdu<'a> {
+    // Parse the scoped PDU, allocating PDU varbinds
+    // in the given arena. The result must
+    // not outlive the arena.
+    pub fn try_from_in(i: &'a [u8], arena: &'a Arena) -> SnmpResult<Self> {
         let (_, envelope) = SnmpSequence::from_ber(i)?;
         // Context engine id
         let (tail, engine_id) = SnmpOctetString::from_ber(envelope.0)?;
@@ -29,7 +30,7 @@ impl<'a> TryFrom<&'a [u8]> for ScopedPdu<'a> {
         // Decode PDU and return
         Ok(ScopedPdu {
             engine_id: engine_id.0,
-            pdu: SnmpPdu::try_from(tail)?,
+            pdu: SnmpPdu::try_from_in(tail, arena)?,
         })
     }
 }

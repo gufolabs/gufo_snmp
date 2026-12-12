@@ -12,7 +12,7 @@ use super::{
 use crate::{
     auth::{AuthAlgo, AuthKey, KeyExpansion, KeyType, expand_blumenthal, expand_cisco},
     ber::BerEncoder,
-    buf::Buffer,
+    buf::{Arena, Buffer},
     error::{SnmpError, SnmpResult},
     privacy::PrivKey,
     reqid::RequestId,
@@ -32,6 +32,7 @@ use std::os::fd::AsRawFd;
 pub struct SnmpV3ClientSocket {
     io: Socket,
     buf: Buffer,
+    arena: Arena,
     engine_id: Vec<u8>,
     engine_boots: i64,
     engine_time: i64,
@@ -160,6 +161,7 @@ impl SnmpV3ClientSocket {
         Ok(Self {
             io: get_socket(addr, tos, send_buffer_size, recv_buffer_size, timeout_ns)?,
             buf: Buffer::default(),
+            arena: Arena::default(),
             engine_id,
             engine_boots: 0,
             engine_time: 0,
@@ -327,6 +329,7 @@ impl SnmpSocket for SnmpV3ClientSocket {
         let Self {
             io,
             buf,
+            arena,
             engine_id,
             engine_boots,
             engine_time,
@@ -336,7 +339,7 @@ impl SnmpSocket for SnmpV3ClientSocket {
             msg_id,
             ..
         } = self;
-        with_buf(buf, |buf| -> PyResult<()> {
+        with_buf(buf, arena, |buf, _arena| -> PyResult<()> {
             let flag_priv = priv_key.has_priv();
             let scoped_pdu = ScopedPdu { engine_id, pdu };
             // Scratch for encryption: the session buffer must
@@ -391,6 +394,7 @@ impl SnmpSocket for SnmpV3ClientSocket {
         let Self {
             io,
             buf,
+            arena,
             engine_id,
             engine_boots,
             engine_time,
@@ -402,18 +406,18 @@ impl SnmpSocket for SnmpV3ClientSocket {
         } = self;
         // We can catch unwanted replies, so loop until
         // the reply matches
-        with_buf(buf, |buf| -> PyResult<Py<PyAny>> {
+        with_buf(buf, arena, |buf, arena| -> PyResult<Py<PyAny>> {
             loop {
                 let data = recv_socket(io, buf)?;
                 // Decode message
-                let msg = SnmpV3Message::try_from(data)?;
+                let msg = SnmpV3Message::try_from_in(data, arena)?;
                 // Scratch for decryption: the main buffer is busy
                 // with the received packet
                 let mut dec = Buffer::default();
                 // Get and decode scoped pdu
                 let scoped = match msg.data {
                     MsgData::Plaintext(x) => x,
-                    MsgData::Encrypted(x) => match priv_key.decrypt(x, &msg.usm, &mut dec) {
+                    MsgData::Encrypted(x) => match priv_key.decrypt(x, &msg.usm, &mut dec, arena) {
                         Ok(x) => x,
                         Err(_) => continue, // Failed to decrypt
                     },

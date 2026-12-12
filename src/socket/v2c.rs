@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     ber::BerEncoder,
-    buf::Buffer,
+    buf::{Arena, Buffer},
     error::SnmpError,
     reqid::RequestId,
     snmp::{
@@ -29,6 +29,7 @@ use std::os::fd::AsRawFd;
 pub struct SnmpV2cClientSocket {
     io: Socket,
     buf: Buffer,
+    arena: Arena,
     community: String,
     request_id: RequestId,
 }
@@ -48,6 +49,7 @@ impl SnmpV2cClientSocket {
         Ok(Self {
             io: get_socket(addr, tos, send_buffer_size, recv_buffer_size, timeout_ns)?,
             buf: Buffer::default(),
+            arena: Arena::default(),
             community,
             request_id: RequestId::default(),
         })
@@ -152,9 +154,13 @@ impl SnmpSocket for SnmpV2cClientSocket {
 
     fn _send_inner(&mut self, pdu: SnmpPdu) -> PyResult<()> {
         let Self {
-            io, buf, community, ..
+            io,
+            buf,
+            arena,
+            community,
+            ..
         } = self;
-        with_buf(buf, |buf| -> PyResult<()> {
+        with_buf(buf, arena, |buf, _arena| -> PyResult<()> {
             let msg = SnmpV2cMessage {
                 community: community.as_ref(),
                 pdu,
@@ -170,16 +176,17 @@ impl SnmpSocket for SnmpV2cClientSocket {
         let Self {
             io,
             buf,
+            arena,
             community,
             request_id,
         } = self;
         // We can catch unwanted replies, so loop until
         // the reply matches
-        with_buf(buf, |buf| -> PyResult<Py<PyAny>> {
+        with_buf(buf, arena, |buf, arena| -> PyResult<Py<PyAny>> {
             loop {
                 let data = recv_socket(io, buf)?;
                 // Decode message
-                let msg = SnmpV2cMessage::try_from(data)?;
+                let msg = SnmpV2cMessage::try_from_in(data, arena)?;
                 // Check community and request id
                 if msg.community != community.as_bytes() || !msg.pdu.check(request_id) {
                     continue;

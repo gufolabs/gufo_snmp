@@ -44,7 +44,72 @@ pub fn decode_getresponse() {
         4, 23, 116, 101, 115, 116, 32, 60, 116, 101, 115, 116, 64, 101, 120, 97, 109, 112, 108,
         101, 46, 99, 111, 109, 62, // OCTET STRING
     ];
-    let _ = SnmpV2cMessage::try_from(black_box(data.as_ref()));
+    let arena = gufo_snmp::buf::Arena::default();
+    let _ = SnmpV2cMessage::try_from_in(black_box(data.as_ref()), &arena);
+}
+
+// BER helpers for building the bulk response
+fn ber_len(mut n: usize) -> Vec<u8> {
+    if n < 128 {
+        return vec![n as u8];
+    }
+    let mut bytes = Vec::new();
+    while n > 0 {
+        bytes.insert(0, (n & 0xff) as u8);
+        n >>= 8;
+    }
+    let mut out = vec![0x80u8 | bytes.len() as u8];
+    out.extend_from_slice(&bytes);
+    out
+}
+fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    out.extend_from_slice(&ber_len(body.len()));
+    out.extend_from_slice(body);
+    out
+}
+// Build a GET response with 50 varbinds: the first OID is
+// absolute, the rest are relative OIDs (the GETNEXT/GETBULK
+// optimization, RFC 3416)
+fn bulk_response() -> &'static [u8] {
+    static DATA: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| {
+        const REL: [u8; 6] = [0x0d, 0x04, 0xc2, 0x7b, 0x03, 0x02];
+        const ABS: [u8; 10] = [0x06, 0x08, 43, 6, 1, 2, 1, 1, 2, 0];
+        const VAL: [u8; 6] = [0x43, 0x04, 0, 0, 0, 1];
+        let mut vars = Vec::new();
+        // First var: absolute OID
+        vars.extend_from_slice(&[0x30, 16]);
+        vars.extend_from_slice(&ABS);
+        vars.extend_from_slice(&VAL);
+        // 49 vars: relative OIDs
+        for _ in 0..49 {
+            vars.extend_from_slice(&[0x30, REL.len() as u8 + VAL.len() as u8]);
+            vars.extend_from_slice(&REL);
+            vars.extend_from_slice(&VAL);
+        }
+        // PDU: request id + error status + error index + varbinds
+        let mut pdu = Vec::new();
+        pdu.extend_from_slice(&tlv(0x02, &[91, 63, 155, 39]));
+        pdu.extend_from_slice(&tlv(0x02, &[0]));
+        pdu.extend_from_slice(&tlv(0x02, &[0]));
+        pdu.extend_from_slice(&tlv(0x30, &vars));
+        // Message: version + community + PDU
+        let mut msg = Vec::new();
+        msg.extend_from_slice(&tlv(0x02, &[1]));
+        msg.extend_from_slice(&tlv(0x04, b"public"));
+        msg.extend_from_slice(&tlv(0xA2, &pdu));
+        tlv(0x30, &msg)
+    })
+    .as_slice()
+}
+
+pub fn decode_getbulk() {
+    // The arena is session-scoped in production; reset() per
+    // iteration mirrors `with_buf`
+    static ARENA: gufo_snmp::buf::Arena = gufo_snmp::buf::Arena::new();
+    ARENA.reset();
+    let _ = SnmpV2cMessage::try_from_in(black_box(bulk_response()), &ARENA);
 }
 
 pub fn decode_bool() {
@@ -135,6 +200,7 @@ pub fn decode_uinteger32() {
 iai::main!(
     decode_header,
     decode_getresponse,
+    decode_getbulk,
     decode_bool,
     decode_counter32,
     decode_counter64,
