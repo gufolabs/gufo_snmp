@@ -8,16 +8,25 @@
 //! A small per-operation bump arena.
 //!
 //! Allocations are cheap: align the cursor and store it. Memory is
-//! reclaimed by `reset` (a single cursor store) rather than by
-//! per-allocation frees. The backing chunk is 16-byte aligned,
-//! grows by doubling, and is retained for the arena lifetime.
+//! reclaimed by [`Arena::reset`] rather than by per-allocation
+//! frees, so parsed structures can be stored in ordinary
+//! `Vec<T, &Arena>` values (interior-mutable cursor cells let a
+//! shared `&Arena` implement [`std::alloc::Allocator`]).
 //!
-//! Interior mutability (cursor cells) lets a shared `&Arena`
-//! implement [`std::alloc::Allocator`], so parsed structures
-//! can be stored in ordinary `Vec<T, &Arena>` values.
+//! Storage is a list of raw chunks, linked newest-first. A new
+//! chunk is appended on demand; older chunks are kept alive while
+//! the epoch runs — live pointers into them (including `Vec`
+//! buffers mid-growth) must stay valid — and freed on `reset`,
+//! which keeps the largest chunk for reuse. `reset` and `Drop`
+//! are the only places that touch the system allocator.
+//!
+//! Chunks are intentionally not zero-filled: allocations are
+//! fully written before use, and `reset` must stay cheap.
 //!
 //! The arena is neither thread-safe in practice nor intended
-//! for concurrent use: a single operation owns it at a time.
+//! for concurrent use: a single operation owns it at a time,
+//! and the socket holding it is accessed from one thread at a
+//! time (Python GIL serializes session use).
 
 use crate::error::{SnmpError, SnmpResult};
 use std::alloc::{AllocError, Allocator, Layout};
@@ -25,25 +34,42 @@ use std::cell::Cell;
 use std::ptr::{self, NonNull};
 use std::slice;
 
-// The initial chunk size in bytes
+// The minimum data size of a chunk in bytes
 const MIN_SIZE: usize = 4096;
-// The chunk alignment. Covers every type the arena
-// will ever hold (u8 slices, `SnmpVar` (align 8), etc.).
+// The data-area alignment of a chunk. Covers every type
+// the arena will ever hold (u8 slices, `SnmpVar` (align 8)).
 const ALIGN: usize = 16;
+
+/// A chunk header, stored immediately before the data area.
+///
+/// Chunks are linked newest-first from the arena.
+#[repr(C)]
+struct Chunk {
+    // Previous chunk in the list (0 = none)
+    next: usize,
+    // Start of the data area (aligned to `ALIGN`)
+    base: usize,
+    // Capacity of the data area
+    cap: usize,
+}
 
 /// A small bump arena for per-operation allocations.
 pub struct Arena {
-    // Backing chunk base pointer, stored as an integer
-    base: Cell<usize>,
-    cap: Cell<usize>,
+    // Current (newest) chunk (0 = none)
+    head: Cell<usize>,
+    // Cursor inside the current chunk data area
     offset: Cell<usize>,
+    // Bytes used in the current epoch, including
+    // alignment slack
+    used: Cell<usize>,
 }
 
 // SAFETY: the cursor cells are interior-mutable, so auto-`Sync`
-// is not derivable. Sharing `&Arena` across threads is safe
-// under the usage contract: a single operation owns the arena
-// at a time, and the socket holding it is accessed from one
-// thread at a time (Python GIL serializes session use).
+// is not derivable. The `#[pyclass]` socket that owns the arena
+// is required to be `Sync` by pyo3, but in practice the socket
+// is accessed through `&mut` from one thread at a time (Python
+// GIL serializes session use), so no `&Arena` is ever shared
+// across threads concurrently.
 unsafe impl Sync for Arena {}
 
 impl Default for Arena {
@@ -54,11 +80,16 @@ impl Default for Arena {
 
 impl Drop for Arena {
     fn drop(&mut self) {
-        if self.cap.get() > 0 {
-            // SAFETY: the chunk was allocated with this layout
-            let layout = unsafe { Layout::from_size_align_unchecked(self.cap.get(), ALIGN) };
-            unsafe { std::alloc::dealloc(self.base.get() as *mut u8, layout) };
+        // Free all chunks
+        let mut h = self.head.get();
+        while h != 0 {
+            // SAFETY: h is a live chunk in the arena list
+            let ch = unsafe { &*(h as *const Chunk) };
+            let next = ch.next;
+            Self::free_chunk(h);
+            h = next;
         }
+        self.head.set(0);
     }
 }
 
@@ -66,28 +97,58 @@ impl Arena {
     /// Create a new empty arena
     pub const fn new() -> Self {
         Arena {
-            base: Cell::new(0),
-            cap: Cell::new(0),
+            head: Cell::new(0),
             offset: Cell::new(0),
+            used: Cell::new(0),
         }
     }
     /// The number of bytes used in the current epoch
     #[inline]
     pub fn len(&self) -> usize {
-        self.offset.get()
+        self.used.get()
     }
     /// True if no bytes are used in the current epoch
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.offset.get() == 0
+        self.used.get() == 0
     }
     /// Reclaim all allocations of the current epoch.
     ///
-    /// A single cursor store; the chunk memory itself
-    /// is not touched.
-    #[inline]
+    /// Frees every chunk except the largest one, which is kept
+    /// for reuse; the kept chunk's cursor is rewound.
     pub fn reset(&self) {
+        // Find the largest chunk in the list
+        let mut best = 0usize;
+        let mut best_cap = 0usize;
+        let mut h = self.head.get();
+        while h != 0 {
+            // SAFETY: h is a live chunk in the arena list
+            let ch = unsafe { &*(h as *const Chunk) };
+            if ch.cap >= best_cap {
+                best = h;
+                best_cap = ch.cap;
+            }
+            h = ch.next;
+        }
+        // Free the rest
+        let mut h = self.head.get();
+        while h != 0 {
+            // SAFETY: h is a live chunk in the arena list
+            let ch = unsafe { &*(h as *const Chunk) };
+            let next = ch.next;
+            if h != best {
+                Self::free_chunk(h);
+            }
+            h = next;
+        }
+        if best != 0 {
+            // SAFETY: best is a live chunk; detach it from
+            // the list (its `next` is the first field)
+            unsafe { *(best as *mut usize) = 0 };
+        }
+        self.head.set(best);
         self.offset.set(0);
+        self.used.set(0);
     }
     /// Allocate `len` bytes, fill them with `f`,
     /// and return a shared slice into the arena.
@@ -111,59 +172,102 @@ impl Arena {
         let sp = std::ptr::slice_from_raw_parts(p, len);
         Ok(unsafe { &*sp })
     }
-    // Align the cursor to `align` and reserve `need` bytes,
-    // growing the backing chunk when needed.
+    // Reserve `need` bytes aligned to `align` in the current
+    // chunk, or append a new chunk when it does not fit.
+    //
+    // Never frees existing chunks: pointers handed out earlier
+    // in the epoch (including `Vec` buffers that are currently
+    // growing) must stay valid until `reset`.
     //
     // # Safety
     //
     // The returned pointer refers to uninitialized memory
-    // inside the chunk. It is only handed out by the
-    // `Allocator` impl, which initializes
-    // it before it becomes a live value.
+    // inside a chunk. It is only handed out by the
+    // `Allocator` impl, which initializes it before it
+    // becomes a live value.
     #[inline]
     unsafe fn alloc_at(&self, need: usize, align: usize) -> Result<*mut u8, AllocError> {
-        debug_assert!(align.is_power_of_two() && align <= ALIGN);
-        let start = align_up(self.offset.get(), align);
-        let end = start.checked_add(need).ok_or(AllocError)?;
-        if end > self.cap.get() {
-            unsafe { self.grow(end) }?;
+        debug_assert!(align.is_power_of_two());
+        let h = self.head.get();
+        if h != 0 {
+            // SAFETY: h is a live chunk in the arena list
+            let ch = unsafe { &*(h as *const Chunk) };
+            let off = self.offset.get();
+            let start = align_up(ch.base + off, align);
+            if start + need <= ch.base + ch.cap {
+                let slack = start - ch.base - off;
+                self.offset.set(start + need - ch.base);
+                self.used.set(self.used.get() + slack + need);
+                // SAFETY: [start, start + need) lies inside
+                // the current chunk data area
+                return Ok(start as *mut u8);
+            }
         }
-        self.offset.set(end);
-        // SAFETY: the chunk is allocated (`grow` ran if it was
-        // not) and [base + start, base + end) lies inside it.
-        Ok(unsafe { (self.base.get() as *mut u8).add(start) })
+        // The current chunk is empty or does not fit: append
+        // a new one (the old chunk stays alive in the list)
+        let c = Self::alloc_chunk(core::cmp::max(need, MIN_SIZE))?;
+        // SAFETY: c is a fresh chunk; link it before the
+        // current head (`next` is the first field)
+        unsafe { *(c as *mut usize) = h };
+        // SAFETY: c is a live chunk in the arena list
+        let ch = unsafe { &*(c as *const Chunk) };
+        let start = align_up(ch.base, align);
+        self.head.set(c);
+        self.offset.set(start + need - ch.base);
+        self.used.set(self.used.get() + (start - ch.base) + need);
+        // SAFETY: [start, start + need) lies inside the
+        // new chunk data area
+        Ok(start as *mut u8)
     }
-    // Grow the backing chunk to at least `min_cap` bytes
-    // and move the live prefix into the new chunk.
+    // Allocate a chunk with at least `data_size` bytes of
+    // data area, and initialize its header.
+    fn alloc_chunk(data_size: usize) -> Result<usize, AllocError> {
+        let total = core::mem::size_of::<Chunk>() + ALIGN + data_size;
+        // SAFETY: total >= 1 and 8 is a power of two
+        let layout = unsafe { Layout::from_size_align_unchecked(total, 8) };
+        // The chunk is intentionally not zero-filled
+        let ptr = NonNull::new(unsafe { std::alloc::alloc(layout) }).ok_or(AllocError)?;
+        let base = align_up(ptr.as_ptr() as usize + core::mem::size_of::<Chunk>(), ALIGN);
+        let cap = (ptr.as_ptr() as usize + total) - base;
+        // SAFETY: [ptr, ptr + 24) is the fresh chunk header
+        unsafe {
+            let ch = &mut *(ptr.as_ptr() as *mut Chunk);
+            ch.next = 0;
+            ch.base = base;
+            ch.cap = cap;
+        }
+        Ok(ptr.as_ptr() as usize)
+    }
+    // Free a chunk (header + data area).
     //
     // # Safety
     //
-    // Both chunks are allocated with the same alignment;
-    // `base` and `cap` are only written through this
-    // `&self` (interior mutability, single-threaded use).
-    #[inline]
-    unsafe fn grow(&self, min_cap: usize) -> Result<(), AllocError> {
-        let cur_cap = self.cap.get();
-        let cap = (cur_cap.saturating_mul(2)).max(min_cap).max(MIN_SIZE);
-        // SAFETY: `cap >= 1` and `ALIGN` is a power of two
-        let layout = unsafe { Layout::from_size_align_unchecked(cap, ALIGN) };
-        // The chunk is intentionally not zero-filled:
-        // allocations are fully written before use, and
-        // `reset` must stay a cheap cursor store.
-        let new = NonNull::new(unsafe { std::alloc::alloc(layout) }).ok_or(AllocError)?;
-        let off = self.offset.get();
-        // SAFETY: both chunks are ALIGN-byte aligned and
-        // `off <= cur_cap`, so the prefix copy is in bounds.
-        if cur_cap > 0 {
-            let old = self.base.get() as *mut u8;
-            unsafe { ptr::copy_nonoverlapping(old, new.as_ptr(), off) };
-            // SAFETY: the old chunk was allocated with this layout
-            let old_layout = unsafe { Layout::from_size_align_unchecked(cur_cap, ALIGN) };
-            unsafe { std::alloc::dealloc(old, old_layout) };
+    // `chunk` is a chunk allocated by `alloc_chunk`, still
+    // owned by the arena.
+    fn free_chunk(chunk: usize) {
+        // SAFETY: chunk is a live chunk in the arena list
+        let ch = unsafe { &*(chunk as *const Chunk) };
+        // The data area starts at `base` and the chunk
+        // ends at `base + cap`, so the original allocation
+        // size is `(base - chunk) + cap`
+        let size = (ch.base - chunk) + ch.cap;
+        // SAFETY: size >= 1 and 8 is a power of two; the
+        // chunk was allocated with this size and alignment
+        let layout = unsafe { Layout::from_size_align_unchecked(size, 8) };
+        unsafe { std::alloc::dealloc(chunk as *mut u8, layout) };
+    }
+    // Number of chunks in the list (tests only)
+    #[cfg(test)]
+    fn chunk_count(&self) -> usize {
+        let mut n = 0;
+        let mut h = self.head.get();
+        while h != 0 {
+            // SAFETY: h is a live chunk in the arena list
+            let ch = unsafe { &*(h as *const Chunk) };
+            n += 1;
+            h = ch.next;
         }
-        self.base.set(new.as_ptr() as usize);
-        self.cap.set(cap);
-        Ok(())
+        n
     }
 }
 
@@ -181,7 +285,9 @@ unsafe impl Allocator for &Arena {
     }
     // `grow` and `grow_zeroed` keep the default implementations:
     // allocate a fresh region, move the contents, abandon the
-    // old one. That is exactly what a bump arena must do.
+    // old one. That is safe here because the arena never frees
+    // a chunk while the epoch runs, so the old region is still
+    // mapped and readable when the default `grow` copies it.
     unsafe fn shrink(
         &self,
         ptr: NonNull<u8>,
@@ -244,12 +350,56 @@ mod tests {
     #[test]
     fn test_growth() {
         let a = Arena::default();
-        // Force several doublings (20k > MIN_SIZE)
+        // Force several chunk appends (80 KB > MIN_SIZE)
         let mut v: Vec<u32, &Arena> = Vec::new_in(&a);
         for i in 0..20000u32 {
             v.push(i);
         }
         assert_eq!(v.len(), 20000);
+        // Data integrity across chunk boundaries: the vec grew
+        // out of the initial chunk several times, so earlier
+        // contents were copied out of still-live chunks
+        for (x, i) in v.iter().zip(0..20000u32) {
+            assert_eq!(*x, i);
+        }
         assert!(a.len() >= 20000);
+        assert!(a.chunk_count() >= 2);
+    }
+
+    #[test]
+    fn test_multi_chunk() {
+        let a = Arena::default();
+        // Fill most of the first chunk, then force a second
+        let s1 = a
+            .alloc_fill(4000, |d| {
+                d.iter_mut()
+                    .enumerate()
+                    .for_each(|(i, x)| *x = (i & 0xff) as u8)
+            })
+            .unwrap();
+        assert_eq!(a.chunk_count(), 1);
+        let s2 = a
+            .alloc_fill(1000, |d| {
+                d.iter_mut()
+                    .enumerate()
+                    .for_each(|(i, x)| *x = (i.wrapping_neg() & 0xff) as u8)
+            })
+            .unwrap();
+        assert_eq!(a.chunk_count(), 2);
+        // Both slices are still valid and intact after the
+        // second chunk was appended
+        for (x, i) in s1.iter().zip(0..4000usize) {
+            assert_eq!(*x, (i & 0xff) as u8);
+        }
+        for (x, i) in s2.iter().zip(0..1000usize) {
+            assert_eq!(*x, (i.wrapping_neg() & 0xff) as u8);
+        }
+        // Reset keeps exactly one chunk (the largest)
+        a.reset();
+        assert!(a.is_empty());
+        assert_eq!(a.chunk_count(), 1);
+        // And the arena is still usable
+        let s3 = a.alloc_fill(8, |d| d.fill(5)).unwrap();
+        assert_eq!(s3, [5; 8]);
     }
 }

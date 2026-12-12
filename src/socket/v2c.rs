@@ -189,6 +189,12 @@ impl SnmpSocket for SnmpV2cClientSocket {
                 let msg = SnmpV2cMessage::try_from_in(data, arena)?;
                 // Check community and request id
                 if msg.community != community.as_bytes() || !msg.pdu.check(request_id) {
+                    // Foreign datagram: its decoded varbinds
+                    // occupy the arena, and the loop decodes
+                    // the next datagram into the same epoch.
+                    // Reclaim them (`msg` drops here; `Vec`
+                    // deallocation is a no-op).
+                    arena.reset();
                     continue;
                 }
                 // Convert to Python while the buffer is live

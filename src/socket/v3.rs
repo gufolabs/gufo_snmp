@@ -419,7 +419,14 @@ impl SnmpSocket for SnmpV3ClientSocket {
                     MsgData::Plaintext(x) => x,
                     MsgData::Encrypted(x) => match priv_key.decrypt(x, &msg.usm, &mut dec, arena) {
                         Ok(x) => x,
-                        Err(_) => continue, // Failed to decrypt
+                        Err(_) => {
+                            // Failed to decrypt: a foreign or
+                            // corrupted datagram. Reclaim its
+                            // decoded varbinds from the arena
+                            // before decoding the next one.
+                            arena.reset();
+                            continue;
+                        }
                     },
                 };
                 // Global header check
@@ -428,6 +435,11 @@ impl SnmpSocket for SnmpV3ClientSocket {
                     && msg_id.check(msg.msg_id)
                     && scoped.pdu.check(request_id))
                 {
+                    // Foreign datagram: reclaim its decoded
+                    // varbinds from the arena before decoding
+                    // the next one (`msg` drops here; `Vec`
+                    // deallocation is a no-op).
+                    arena.reset();
                     continue;
                 }
                 // Update engine parameters

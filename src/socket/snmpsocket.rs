@@ -47,11 +47,12 @@ pub(crate) fn with_buf<R>(
 
 /// A session socket for a specific SNMP protocol version.
 ///
-/// `Self` is `Send + Sync` because the async session moves the socket
-/// into the event loop.
+/// `Self` is `Send` because `py.detach` moves the `&mut` borrow
+/// into the detached section. All methods take `&mut self`, so
+/// no `Sync` is required.
 pub trait SnmpSocket
 where
-    Self: Send + Sync,
+    Self: Send,
 {
     fn get_request_id(&mut self) -> &mut RequestId;
     // Encode the PDU into the session buffer and send the datagram.
