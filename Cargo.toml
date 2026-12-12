@@ -19,7 +19,6 @@ cfb-mode = "0.8"
 cipher = "0.4"
 des = "0.8"
 digest = "0.11"
-enum_dispatch = "0.3"
 md-5 = "0.11"
 nom = "8.0"
 pyo3 = {version = "0.30", features = ["extension-module"]}
