@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: BER INTEGER Class
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -23,18 +23,23 @@ impl<'a> BerDecoder<'a> for SnmpInt {
         if h.is_empty() {
             return Ok(SnmpInt(0));
         }
+        // i64 is 8 octets; longer content cannot be represented
+        if h.length > 8 {
+            return Err(SnmpError::InvalidData);
+        }
         let v = i
             .iter()
             .take(h.length)
             .map(|x| *x as i64)
             .reduce(|acc, x| (acc << 8) | x)
             .unwrap_or(0);
-        Ok(SnmpInt(if i[0] & 0x80 == 0 {
+        Ok(SnmpInt(if i[0] & 0x80 == 0 || h.length == 8 {
+            // Positive, or a full 64-bit two's complement value,
+            // in which case the accumulator is already sign-extended
             v
         } else {
-            // Negative number
-            let m = 1 << (8 * h.length);
-            v - m
+            // Negative, fewer than 8 octets: subtract the sign magnitude
+            v - (1i64 << (8 * h.length))
         }))
     }
 }
@@ -162,6 +167,28 @@ mod tests {
             assert_eq!(v.0, expected[i]);
             assert_eq!(tail.len(), 0);
         }
+        Ok(())
+    }
+
+    // A 9-octet INTEGER cannot be represented in i64: must error, not truncate.
+    #[test]
+    fn test_int_too_long() -> SnmpResult<()> {
+        let data = [2u8, 9, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        assert!(SnmpInt::from_ber(&data).is_err());
+        Ok(())
+    }
+
+    // An 8-octet negative INTEGER (i64::MIN) must not overflow the sign shift
+    // (`1 << 64` would panic); the accumulator is already sign-extended.
+    #[test]
+    fn test_int_full_width() -> SnmpResult<()> {
+        let (tail, v) = SnmpInt::from_ber(&[2u8, 8, 0x80, 0, 0, 0, 0, 0, 0, 0])?;
+        assert_eq!(tail.len(), 0);
+        assert_eq!(v.0, i64::MIN);
+        let (tail, v) =
+            SnmpInt::from_ber(&[2u8, 8, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])?;
+        assert_eq!(tail.len(), 0);
+        assert_eq!(v.0, i64::MAX);
         Ok(())
     }
 

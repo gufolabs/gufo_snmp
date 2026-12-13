@@ -26,8 +26,12 @@ To see unreleased changes, please see the [CHANGELOG on the main branch guide](h
 ### Fixed
 
 * Fixed parsing of REAL values in SNMP responses: the decoder was passed the full TLV instead of the content octets, so any non-empty REAL value failed to decode.
+* Fixed the binary REAL decoder: base `01` was decoded as 8 instead of 10, a scaling factor of 0 (multiplier 1) was wrongly rejected, and 4-octet exponents were read with the wrong offset.
 * Hardened BER parsing against malformed input: truncated long-form tags, truncated long-form lengths, indefinite-length encodings, empty varbind sequences, and truncated binary REAL encodings now return a clean error instead of panicking.
 * Fixed a potential integer overflow when encoding OIDs whose combined first arc exceeds 255 (e.g. `6.16`); such values now raise an error instead of panicking (debug) or producing a corrupted encoding (release).
+* Fixed the BIT STRING decoder: a 10-octet value triggered a usize underflow, an unused-bits octet of 64 or more triggered a shift overflow (both panics), and the decoder read past the value's content into following varbinds. All three now return a clean error or the correct value.
+* Fixed the integer-family decoders (INTEGER, COUNTER32, GAUGE32, COUNTER64, UINTEGER32, TIMETICKS): content longer than the value's width was silently truncated to a wrong value instead of being rejected, and a full-width negative INTEGER (e.g. `i64::MIN`) overflowed the sign shift. Over-length content now raises an error.
+* Expanded the malformed-input test suite: every BER value decoder and the PDU parsers (GET, GETBULK, GETRESPONSE) now have regression tests for truncated, over-length, wrong-tag, and otherwise corrupt encodings, in addition to the existing header/OID/REAL coverage.
 
 ### Removed
 

@@ -70,9 +70,11 @@ impl BerHeader {
                 let mut n = 0 as Tag;
                 let mut bytes = 0usize;
                 loop {
-                    // X.690 8.1.2: a long tag number uses at
-                    // most two identifier octets (0x1F plus a
-                    // single continuation octet)
+                    // Stricter than X.690 8.1.2, which allows up
+                    // to two continuation octets: no standard
+                    // SNMP tag exceeds 30, so a single
+                    // continuation octet (tag numbers up to 158)
+                    // is sufficient
                     if bytes > 0 {
                         return Err(Err::Error(SnmpError::InvalidData));
                     }
@@ -92,7 +94,9 @@ impl BerHeader {
         };
         // Parse length offset
         // X.690 8.3.1.4-8.3.1.5
-        let n = i[current];
+        let Some(&n) = i.get(current) else {
+            return Err(Err::Error(SnmpError::InvalidData));
+        };
         current += 1;
         let length = if n & 0x80 == 0 {
             // Short form, X.690 pp 8.3.1.4
@@ -149,6 +153,9 @@ mod tests {
         let header = [0x1fu8];
         assert!(BerHeader::from_ber(&header).is_err());
         let header = [0x5fu8, 0x80];
+        assert!(BerHeader::from_ber(&header).is_err());
+        // Long tag with a missing length octet
+        let header = [0x5fu8, 0x7f];
         assert!(BerHeader::from_ber(&header).is_err());
         // More than two identifier octets
         let header = [0x5fu8, 0x80, 0x80, 0x00, 0];

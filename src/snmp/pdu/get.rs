@@ -105,3 +105,44 @@ impl SnmpGet<'_> {
         Ok((rest, oid))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A non-zero error-status is not a valid request PDU
+    #[test]
+    fn test_nonzero_error_status() {
+        let arena = Arena::default();
+        let data = [
+            0x02, 0x01, 0x01, // rid
+            0x02, 0x01, 0x01, // error-status = 1 (must be 0)
+            0x02, 0x01, 0x00, // error-index
+            0x30, 0x00, // no varbinds
+        ];
+        assert!(matches!(
+            SnmpGet::try_from_in(&data, &arena),
+            Err(SnmpError::InvalidPdu)
+        ));
+    }
+
+    // A trailing byte after the varbind-list is rejected
+    #[test]
+    fn test_trailing_data() {
+        let arena = Arena::default();
+        let mut data: Vec<u8> = vec![
+            0x02, 0x01, 0x01, // rid
+            0x02, 0x01, 0x00, // error-status
+            0x02, 0x01, 0x00, // error-index
+            0x30, 0x09, // varbind-list
+            0x30, 0x07, // varbind
+            0x06, 0x03, 0x2b, 0x06, 0x01, // OID 1.3.6.1
+            0x05, 0x00, // NULL
+        ];
+        data.push(0xff);
+        assert!(matches!(
+            SnmpGet::try_from_in(&data, &arena),
+            Err(SnmpError::TrailingData)
+        ));
+    }
+}

@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: SNMP Application Class Counter64
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -18,6 +18,10 @@ impl<'a> BerDecoder<'a> for SnmpCounter64 {
 
     // Implement RFC
     fn decode(i: &'a [u8], h: &BerHeader) -> SnmpResult<Self> {
+        // u64 is 8 octets; longer content cannot be represented
+        if h.length > 8 {
+            return Err(SnmpError::InvalidData);
+        }
         let v = i
             .iter()
             .take(h.length)
@@ -56,6 +60,14 @@ mod tests {
         let (tail, tt) = SnmpCounter64::from_ber(&data)?;
         assert_eq!(tail.len(), 0);
         assert_eq!(tt.0, 0x013510AB);
+        Ok(())
+    }
+
+    // A 9-octet COUNTER64 cannot be represented in u64: must error, not truncate.
+    #[test]
+    fn test_too_long() -> SnmpResult<()> {
+        let data = [0x46, 9, 0xaa, 0, 0, 0, 0, 0, 0, 0x89, 0xdb];
+        assert!(SnmpCounter64::from_ber(&data).is_err());
         Ok(())
     }
 }

@@ -95,3 +95,88 @@ impl<'a> SnmpGetResponse<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // request-id=5, error-status=0, error-index=0,
+    // one varbind: (OID 1.3.6.1, INTEGER 42)
+    const VALID: [u8; 21] = [
+        0x02, 0x01, 0x05, // rid
+        0x02, 0x01, 0x00, // error-status
+        0x02, 0x01, 0x00, // error-index
+        0x30, 0x0a, // varbind-list
+        0x30, 0x08, // varbind
+        0x06, 0x03, 0x2b, 0x06, 0x01, // OID 1.3.6.1
+        0x02, 0x01, 0x2a, // INTEGER 42
+    ];
+
+    #[test]
+    fn test_valid() -> SnmpResult<()> {
+        let arena = Arena::default();
+        let resp = SnmpGetResponse::try_from_in(&VALID, &arena)?;
+        assert_eq!(resp.request_id, 5);
+        assert_eq!(resp.error_status, 0);
+        assert_eq!(resp.error_index, 0);
+        assert_eq!(resp.vars.len(), 1);
+        assert_eq!(resp.vars[0].oid.0.as_ref(), &[43, 6, 1]);
+        assert!(matches!(resp.vars[0].value, SnmpValue::Int(_)));
+        Ok(())
+    }
+
+    // Bytes after the varbind-list are rejected
+    #[test]
+    fn test_trailing_data() {
+        let arena = Arena::default();
+        let mut data = VALID.to_vec();
+        data.push(0xff);
+        assert!(matches!(
+            SnmpGetResponse::try_from_in(&data, &arena),
+            Err(SnmpError::TrailingData)
+        ));
+    }
+
+    // An empty varbind sequence is malformed
+    #[test]
+    fn test_empty_varbind() {
+        let arena = Arena::default();
+        let data = [
+            0x02, 0x01, 0x05, // rid
+            0x02, 0x01, 0x00, // error-status
+            0x02, 0x01, 0x00, // error-index
+            0x30, 0x02, // varbind-list
+            0x30, 0x00, // empty varbind
+        ];
+        assert!(matches!(
+            SnmpGetResponse::try_from_in(&data, &arena),
+            Err(SnmpError::InvalidData)
+        ));
+    }
+
+    // A truncated PDU (missing error-index and varbinds) is rejected
+    #[test]
+    fn test_truncated() {
+        let arena = Arena::default();
+        let data = [0x02u8, 0x01, 0x05, 0x02, 0x01, 0x00];
+        assert!(SnmpGetResponse::try_from_in(&data, &arena).is_err());
+    }
+
+    // error-status 16 (authorizationError) maps to AuthenticationFailed
+    #[test]
+    fn test_auth_error() -> SnmpResult<()> {
+        let arena = Arena::default();
+        let data = [
+            0x02, 0x01, 0x05, // rid
+            0x02, 0x01, 0x10, // error-status = 16
+            0x02, 0x01, 0x00, // error-index
+            0x30, 0x00, // no varbinds
+        ];
+        let resp = SnmpGetResponse::try_from_in(&data, &arena)?;
+        assert!(matches!(
+            resp.check_error(),
+            Err(SnmpError::AuthenticationFailed)
+        ));
+        Ok(())
+    }
+}
