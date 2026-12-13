@@ -9,6 +9,7 @@ use crate::ber::{
 };
 use crate::buf::{Arena, Buffer};
 use crate::error::{SnmpError, SnmpResult};
+use crate::reqid::RequestId;
 use crate::snmp::SNMP_V2C;
 use crate::snmp::pdu::SnmpPdu;
 
@@ -45,6 +46,20 @@ impl<'a> SnmpV2cMessage<'a> {
             pdu,
         })
     }
+    /// Encode a request PDU with the community into the
+    /// session buffer (send path).
+    pub fn encode_pdu(community: &'a str, pdu: SnmpPdu<'a>, buf: &mut Buffer) -> SnmpResult<()> {
+        let msg = Self {
+            community: community.as_bytes(),
+            pdu,
+        };
+        msg.push_ber(buf)
+    }
+    /// Check the community and the request id of a received
+    /// message (recv path).
+    pub fn check(&self, community: &[u8], request_id: &RequestId) -> bool {
+        self.community == community && self.pdu.check(request_id)
+    }
 }
 
 impl BerEncoder for SnmpV2cMessage<'_> {
@@ -64,7 +79,7 @@ impl BerEncoder for SnmpV2cMessage<'_> {
 mod tests {
     use super::*;
     use crate::ber::SnmpOid;
-    use crate::snmp::get::SnmpGet;
+    use crate::snmp::pdu::get::SnmpGet;
     use crate::snmp::value::SnmpValue;
 
     #[test]

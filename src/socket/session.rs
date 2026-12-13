@@ -1,5 +1,5 @@
 // ------------------------------------------------------------------------
-// Gufo SNMP: Socket operations
+// Gufo SNMP: Socket session
 // ------------------------------------------------------------------------
 // Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
@@ -7,7 +7,7 @@
 
 use crate::buf::{Arena, Buffer};
 use crate::reqid::RequestId;
-use crate::snmp::op::GetIter;
+use crate::snmp::iter::GetIter;
 use crate::snmp::pdu::SnmpPdu;
 use pyo3::prelude::*;
 

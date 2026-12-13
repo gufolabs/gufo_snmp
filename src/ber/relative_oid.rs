@@ -80,11 +80,9 @@ impl SnmpRelativeOid<'_> {
 
 // For tests
 #[cfg(test)]
-impl<'a> TryFrom<&'a [u8]> for SnmpRelativeOid<'a> {
-    type Error = std::convert::Infallible;
-
-    fn try_from(value: &'a [u8]) -> Result<Self, Self::Error> {
-        Ok(Self(value))
+impl<'a> From<&'a [u8]> for SnmpRelativeOid<'a> {
+    fn from(value: &'a [u8]) -> Self {
+        Self(value)
     }
 }
 
@@ -129,7 +127,7 @@ mod test {
     #[test_case("1.3.6.1.2", vec![2,1,3], vec![81,3]; "Replace longer")]
     fn test_normalize(base: &str, relative: Vec<u8>, expected: Vec<u8>) -> SnmpResult<()> {
         let oid = SnmpOid::try_from(base)?;
-        let rel = SnmpRelativeOid::try_from(relative.as_ref())?;
+        let rel = SnmpRelativeOid::from(relative.as_slice());
         let arena = Arena::default();
         let norm = rel.normalize_in(&oid, &arena)?;
         assert_eq!(norm.0, expected);

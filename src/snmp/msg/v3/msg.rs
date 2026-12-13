@@ -136,9 +136,9 @@ impl BerEncoder for SnmpV3Message<'_> {
 mod tests {
     use super::*;
     use crate::ber::SnmpOid;
-    use crate::snmp::get::SnmpGet;
     use crate::snmp::msg::v3::ScopedPdu;
     use crate::snmp::pdu::SnmpPdu;
+    use crate::snmp::pdu::get::SnmpGet;
 
     #[test]
     fn test_parse_snmp_get() -> SnmpResult<()> {

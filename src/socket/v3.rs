@@ -6,19 +6,19 @@
 // ------------------------------------------------------------------------
 
 use super::{
-    snmpsocket::{FromPy, SnmpSocket, ToPy, recv_reply, send_and_recv, send_request, with_buf},
+    session::{FromPy, SnmpSocket, ToPy, recv_reply, send_and_recv, send_request, with_buf},
     udp::{get_socket, recv_socket},
 };
 use crate::{
     auth::{AuthAlgo, AuthKey, KeyExpansion, KeyType, expand_blumenthal, expand_cisco},
-    ber::BerEncoder,
     buf::{Arena, Buffer},
     error::{SnmpError, SnmpResult},
     privacy::PrivKey,
     reqid::RequestId,
     snmp::{
-        msg::v3::{MsgData, ScopedPdu, SnmpV3Message, UsmParameters},
-        op::{GetIter, get, getbulk, getmany, getnext, refresh},
+        iter::GetIter,
+        msg::v3::{MsgData, SnmpV3Message, check_security, encode_request},
+        op::{get, getbulk, getmany, getnext, refresh},
     },
 };
 use pyo3::types::PyBytes;
@@ -41,8 +41,6 @@ pub struct SnmpV3ClientSocket {
     msg_id: RequestId,
     request_id: RequestId,
 }
-
-const EMPTY: [u8; 0] = [];
 
 // Build the auth key, or None for no auth
 fn make_auth_key(
@@ -334,51 +332,24 @@ impl SnmpSocket for SnmpV3ClientSocket {
             ..
         } = self;
         with_buf(buf, arena, |buf, arena| -> PyResult<()> {
-            // Build the PDU on the session arena, then encode
+            // Build the PDU on the session arena, then
+            // encode and sign the message
             let pdu = from_py(req, request_id, arena)?;
-            let flag_priv = priv_key.has_priv();
-            let scoped_pdu = ScopedPdu { engine_id, pdu };
             // Scratch for encryption: the session buffer must
             // stay free for the message serialization
             let mut enc = Buffer::default();
-            let (privacy_params, data) = if flag_priv {
-                // Encrypted
-                let (enc_data, privacy_params) = priv_key.encrypt(
-                    &scoped_pdu,
-                    *engine_boots as u32,
-                    *engine_time as u32,
-                    &mut enc,
-                )?;
-                (privacy_params, MsgData::Encrypted(enc_data))
-            } else {
-                (EMPTY.as_ref(), MsgData::Plaintext(scoped_pdu))
-            };
-            // Prepare message
-            let msg = SnmpV3Message {
-                msg_id: msg_id.get_next(),
-                flag_auth: auth_key.is_some(),
-                flag_priv,
-                flag_report: true, // Some crazy boxes answer incorrectly if not set
-                usm: UsmParameters {
-                    engine_id,
-                    engine_boots: *engine_boots,
-                    engine_time: *engine_time,
-                    user_name: user_name.as_ref(),
-                    auth_params: auth_key
-                        .as_ref()
-                        .map(|k| k.placeholder())
-                        .unwrap_or(EMPTY.as_ref()),
-                    privacy_params,
-                },
-                data,
-            };
-            // Serialize BER to buffer
-            msg.push_ber(buf)?;
-            // Apply auth
-            let offset = buf.get_bookmark();
-            if let Some(k) = auth_key {
-                k.sign(buf.data_mut(), offset)?;
-            }
+            encode_request(
+                pdu,
+                msg_id.get_next(),
+                engine_id,
+                *engine_boots,
+                *engine_time,
+                user_name.as_bytes(),
+                auth_key,
+                priv_key,
+                &mut enc,
+                buf,
+            )?;
             // Send message
             io.send(buf.data())
                 .map_err(|e| SnmpError::SocketError(e.to_string()))?;
@@ -426,10 +397,13 @@ impl SnmpSocket for SnmpV3ClientSocket {
                     },
                 };
                 // Global header check
-                if !(user_name.as_bytes() == msg.usm.user_name
-                    && (engine_id.is_empty() || msg.usm.engine_id == engine_id.as_slice())
-                    && msg_id.check(msg.msg_id)
-                    && scoped.pdu.check(request_id))
+                if !check_security(
+                    &msg.usm,
+                    msg.msg_id,
+                    user_name.as_bytes(),
+                    engine_id,
+                    msg_id,
+                ) || !scoped.pdu.check(request_id)
                 {
                     // Foreign datagram: reclaim its decoded
                     // varbinds from the arena before decoding

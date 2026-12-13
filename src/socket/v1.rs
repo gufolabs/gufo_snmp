@@ -6,17 +6,17 @@
 // ------------------------------------------------------------------------
 
 use super::{
-    snmpsocket::{FromPy, SnmpSocket, ToPy, recv_reply, send_and_recv, send_request, with_buf},
+    session::{FromPy, SnmpSocket, ToPy, recv_reply, send_and_recv, send_request, with_buf},
     udp::{get_socket, recv_socket},
 };
 use crate::{
-    ber::BerEncoder,
     buf::{Arena, Buffer},
     error::SnmpError,
     reqid::RequestId,
     snmp::{
+        iter::GetIter,
         msg::SnmpV1Message,
-        op::{GetIter, get, getbulk, getmany, getnext},
+        op::{get, getbulk, getmany, getnext},
     },
 };
 use pyo3::{prelude::*, pybacked::PyBackedStr};
@@ -155,13 +155,10 @@ impl SnmpSocket for SnmpV1ClientSocket {
             ..
         } = self;
         with_buf(buf, arena, |buf, arena| -> PyResult<()> {
-            // Build the PDU on the session arena, then encode
+            // Build the PDU on the session arena, then
+            // encode the message with the community
             let pdu = from_py(req, request_id, arena)?;
-            let msg = SnmpV1Message {
-                community: community.as_ref(),
-                pdu,
-            };
-            msg.push_ber(buf)?;
+            SnmpV1Message::encode_pdu(community, pdu, buf)?;
             io.send(buf.data())
                 .map_err(|e| SnmpError::SocketError(e.to_string()))?;
             Ok(())
@@ -184,7 +181,7 @@ impl SnmpSocket for SnmpV1ClientSocket {
                 // Decode message
                 let msg = SnmpV1Message::try_from_in(data, arena)?;
                 // Check community and request id
-                if msg.community != community.as_bytes() || !msg.pdu.check(request_id) {
+                if !msg.check(community.as_bytes(), request_id) {
                     // Foreign datagram: its decoded varbinds
                     // occupy the arena, and the loop decodes
                     // the next datagram into the same epoch.

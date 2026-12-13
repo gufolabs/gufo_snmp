@@ -5,10 +5,10 @@
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
-use super::GetIter;
 use crate::buf::Arena;
-use crate::snmp::get::SnmpGet;
+use crate::snmp::iter::GetIter;
 use crate::snmp::msg::SnmpPdu;
+use crate::snmp::pdu::get::SnmpGet;
 use pyo3::{prelude::*, types::PyNone};
 
 // Obj is (). No varbinds, so nothing is allocated

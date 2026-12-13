@@ -5,17 +5,29 @@
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
-use super::get::SnmpGet;
-use super::getbulk::SnmpGetBulk;
-use super::getresponse::SnmpGetResponse;
-use super::report::SnmpReport;
-use super::{
-    PDU_GET_BULK_REQUEST, PDU_GET_REQUEST, PDU_GET_RESPONSE, PDU_GETNEXT_REQUEST, PDU_REPORT,
-};
-use crate::ber::{BerDecoder, BerEncoder, SnmpOption};
+pub mod get;
+pub mod getbulk;
+pub mod getresponse;
+pub mod report;
+
+use crate::ber::{BerDecoder, BerEncoder, SnmpOption, Tag};
 use crate::buf::{Arena, Buffer};
 use crate::error::{SnmpError, SnmpResult};
 use crate::reqid::RequestId;
+
+use self::get::SnmpGet;
+use self::getbulk::SnmpGetBulk;
+use self::getresponse::SnmpGetResponse;
+use self::report::SnmpReport;
+
+// PDU type tags (context-class tag, lower 5 bits)
+const PDU_GET_REQUEST: Tag = 0;
+const PDU_GETNEXT_REQUEST: Tag = 1;
+const PDU_GET_RESPONSE: Tag = 2;
+// const PDU_SET_REQUEST: Tag = 3;
+// const PDU_TRAP: Tag = 4;
+const PDU_GET_BULK_REQUEST: Tag = 5;
+const PDU_REPORT: Tag = 8;
 
 #[allow(clippy::enum_variant_names)]
 pub enum SnmpPdu<'a> {
