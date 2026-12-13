@@ -84,7 +84,7 @@ impl SnmpOid<'_> {
         const SCRATCH: usize = 512;
         let mut buf = [0u8; SCRATCH];
         let pos = {
-            let mut w = ByteWriter {
+            let mut w = ByteSink {
                 pos: 0,
                 buf: &mut buf,
             };
@@ -108,56 +108,131 @@ impl TryFrom<&SnmpOid<'_>> for String {
     type Error = SnmpError;
 
     fn try_from(value: &SnmpOid) -> Result<Self, Self::Error> {
-        let mut r = String::with_capacity(value.0.len() * 5);
-        write_dotted(&value.0, &mut r).map_err(|_| SnmpError::InvalidData)?;
-        Ok(r)
+        // Worst case is 11 chars per 5-byte sub-identifier
+        // (10 digits + dot), i.e. 2.2 per BER byte; 3 per byte
+        // leaves headroom for the combined first arc
+        let mut v = Vec::with_capacity(value.0.len() * 3 + 3);
+        write_dotted(&value.0, &mut VecSink { v: &mut v }).map_err(|_| SnmpError::InvalidData)?;
+        // SAFETY: `write_dotted` writes ASCII digits and dots only
+        Ok(unsafe { String::from_utf8_unchecked(v) })
     }
+}
+
+/// Emit the base-10 digits of `v` to `w`.
+#[inline]
+fn write_u32(mut v: u32, w: &mut impl DottedSink) -> std::fmt::Result {
+    if v < 10 {
+        return w.push(b'0' + v as u8);
+    }
+    // Worst case is 10 digits ("4294967295")
+    let mut tmp = [0u8; 10];
+    let mut i = tmp.len();
+    while v > 0 {
+        i -= 1;
+        tmp[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    w.push_all(&tmp[i..])
 }
 
 /// Write the dotted-decimal form of a BER-encoded OID to `w`.
 /// The first (combined) subelement is split into the two
 /// arc 0/1 values; remaining bytes are 7-bit groups.
-fn write_dotted(oid: &[u8], w: &mut impl std::fmt::Write) -> std::fmt::Result {
-    let mut iter = oid.iter();
-    // First two subelements
+fn write_dotted(oid: &[u8], w: &mut impl DottedSink) -> std::fmt::Result {
+    let mut iter = oid.iter().copied();
+    // First combined arc: 40*a + b, a in 0..=2, b in 0..=39
     let first = iter.next().ok_or(std::fmt::Error)?;
-    write!(w, "{}.{}", first / 40, first % 40)?;
-    let mut b = 0u32;
+    w.push(b'0' + first / 40)?;
+    w.push(b'.')?;
+    write_u32(first as u32 % 40, w)?;
+    let mut v = 0u32;
+    let mut nbytes = 0usize;
+    let mut first_group = 0u32;
     for c in iter {
-        b = (b << 7) + ((*c as u32) & 0x7f);
-        if c & 0x80 == 0 {
-            write!(w, ".{}", b)?;
-            b = 0;
+        let g = (c & 0x7f) as u32;
+        if nbytes == 0 {
+            first_group = g;
+            nbytes = 1;
+        } else {
+            nbytes += 1;
         }
+        // Wrapping is fine: out-of-range values are rejected
+        // below before anything is printed
+        v = (v << 7) | g;
+        if c & 0x80 == 0 {
+            // A sub-identifier is limited to 5 base-128 bytes
+            // and 2^32 - 1 (RFC 1442); a 5-byte value whose
+            // first group exceeds 15 does not fit into `u32`
+            if nbytes > 5 || (nbytes == 5 && first_group > 0x0F) {
+                return Err(std::fmt::Error);
+            }
+            w.push(b'.')?;
+            write_u32(v, w)?;
+            v = 0;
+            nbytes = 0;
+        }
+    }
+    // Reject a dangling trailing continuation byte
+    if nbytes > 0 {
+        return Err(std::fmt::Error);
     }
     Ok(())
 }
 
-/// A byte buffer that implements `fmt::Write`; used for the
+/// A sink for the dotted-decimal OID form. The generic bound
+/// is monomorphized, so all sink operations inline.
+trait DottedSink {
+    fn push(&mut self, b: u8) -> std::fmt::Result;
+    #[inline]
+    fn push_all(&mut self, s: &[u8]) -> std::fmt::Result {
+        for &b in s {
+            self.push(b)?;
+        }
+        Ok(())
+    }
+}
+
+/// A stack byte buffer with a write cursor; used for the
 /// allocation-free OID-to-string path under the GIL.
-struct ByteWriter<'a> {
+struct ByteSink<'a> {
     buf: &'a mut [u8],
     pos: usize,
 }
-impl std::fmt::Write for ByteWriter<'_> {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        let b = s.as_bytes();
-        let end = self.pos + b.len();
-        if end > self.buf.len() {
-            return Err(std::fmt::Error);
-        }
-        self.buf[self.pos..end].copy_from_slice(b);
+impl DottedSink for ByteSink<'_> {
+    #[inline]
+    fn push(&mut self, b: u8) -> std::fmt::Result {
+        let p = self
+            .pos
+            .checked_add(1)
+            .filter(|p| *p <= self.buf.len())
+            .ok_or(std::fmt::Error)?;
+        self.buf[self.pos] = b;
+        self.pos = p;
+        Ok(())
+    }
+    #[inline]
+    fn push_all(&mut self, s: &[u8]) -> std::fmt::Result {
+        let end = self
+            .pos
+            .checked_add(s.len())
+            .filter(|e| *e <= self.buf.len())
+            .ok_or(std::fmt::Error)?;
+        self.buf[self.pos..end].copy_from_slice(s);
         self.pos = end;
         Ok(())
     }
-    fn write_char(&mut self, c: char) -> std::fmt::Result {
-        if c.is_ascii() && self.pos < self.buf.len() {
-            self.buf[self.pos] = c as u8;
-            self.pos += 1;
-            Ok(())
-        } else {
-            self.write_str(c.encode_utf8(&mut [0; 4]))
-        }
+}
+
+/// A pre-reserved `Vec<u8>` for the heap fallback path.
+struct VecSink<'a> {
+    v: &'a mut Vec<u8>,
+}
+impl DottedSink for VecSink<'_> {
+    #[inline]
+    fn push(&mut self, b: u8) -> std::fmt::Result {
+        // Capacity is reserved by the caller: no reallocation
+        self.v.push(b);
+        Ok(())
     }
 }
 
@@ -343,9 +418,9 @@ mod test {
     fn test_write_dotted_bytes(data: &str) -> SnmpResult<()> {
         let oid = SnmpOid::try_from(data)?;
         let s = String::try_from(&oid)?;
-        // The stack byte-writer must produce the same output
+        // The stack byte-sink must produce the same output
         let mut buf = [0u8; 256];
-        let mut w = ByteWriter {
+        let mut w = ByteSink {
             pos: 0,
             buf: &mut buf,
         };
@@ -357,14 +432,48 @@ mod test {
 
     #[test]
     fn test_write_dotted_overflow() -> SnmpResult<()> {
-        // 4-byte input can never fit a 1-byte scratch buffer
+        // 8-byte input can never fit a 1-byte scratch buffer
         let oid = SnmpOid::try_from("1.3.6.1.2.1.1.5.0")?;
         let mut buf = [0u8; 1];
-        let mut w = ByteWriter {
+        let mut w = ByteSink {
             pos: 0,
             buf: &mut buf,
         };
         assert!(write_dotted(&oid.0, &mut w).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_write_dotted_truncated() -> SnmpResult<()> {
+        // Dangling trailing continuation byte must be rejected
+        let oid = SnmpOid::from(vec![43u8, 6, 0x87]);
+        assert!(String::try_from(&oid).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_write_dotted_max_subid() -> SnmpResult<()> {
+        // 2^32 - 1 is the largest representable sub-identifier
+        let oid = SnmpOid::from(vec![43u8, 6, 0x8F, 0xFF, 0xFF, 0xFF, 0x7F]);
+        let s = String::try_from(&oid)?;
+        assert_eq!(s, "1.3.6.4294967295");
+        Ok(())
+    }
+
+    #[test]
+    fn test_write_dotted_subid_overflow() -> SnmpResult<()> {
+        // A 5-byte sub-identifier beyond 2^32 - 1 must be rejected
+        let oid = SnmpOid::from(vec![43u8, 6, 0xBF, 0xFF, 0xFF, 0xFF, 0x7F]);
+        assert!(String::try_from(&oid).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_write_dotted_subid_too_long() -> SnmpResult<()> {
+        // A sub-identifier in 6 or more base-128 bytes must be
+        // rejected even if its value would fit into `u32`
+        let oid = SnmpOid::from(vec![43u8, 6, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7F]);
+        assert!(String::try_from(&oid).is_err());
         Ok(())
     }
 
