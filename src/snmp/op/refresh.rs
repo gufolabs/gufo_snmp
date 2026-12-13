@@ -6,15 +6,17 @@
 // ------------------------------------------------------------------------
 
 use super::GetIter;
+use crate::buf::Arena;
 use crate::snmp::get::SnmpGet;
 use crate::snmp::msg::SnmpPdu;
 use pyo3::{prelude::*, types::PyNone};
 
-// Obj is ()
-pub(crate) fn from_py(_obj: (), request_id: i64) -> PyResult<SnmpPdu<'static>> {
+// Obj is (). No varbinds, so nothing is allocated
+// in the arena (an empty vector never touches memory).
+pub(crate) fn from_py<'a>(_obj: (), request_id: i64, arena: &'a Arena) -> PyResult<SnmpPdu<'a>> {
     Ok(SnmpPdu::GetRequest(SnmpGet {
         request_id,
-        vars: vec![],
+        vars: Vec::new_in(arena),
     }))
 }
 

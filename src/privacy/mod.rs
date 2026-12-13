@@ -236,12 +236,14 @@ mod tests {
     const TIME: u32 = 1337;
 
     // Test scoped PDU
-    fn test_pdu() -> ScopedPdu<'static> {
+    fn test_pdu<'a>(arena: &'a Arena) -> ScopedPdu<'a> {
+        let mut vars = Vec::with_capacity_in(1, arena);
+        vars.push(SnmpOid::try_from("1.3.6.1.2.1.1.30").unwrap());
         ScopedPdu {
             engine_id: b"\x80\x00\x1f".as_ref(),
             pdu: SnmpPdu::GetRequest(SnmpGet {
                 request_id: 99,
-                vars: vec![SnmpOid::try_from("1.3.6.1.2.1.1.30").unwrap()],
+                vars,
             }),
         }
     }
@@ -257,7 +259,8 @@ mod tests {
         let mut enc_key = make_key(alg, key)?;
         let dec_key = make_key(alg, key)?;
         let mut enc = Buffer::default();
-        let (data, params) = enc_key.encrypt(&test_pdu(), BOOTS, TIME, &mut enc)?;
+        let arena = Arena::default();
+        let (data, params) = enc_key.encrypt(&test_pdu(&arena), BOOTS, TIME, &mut enc)?;
         let usm = UsmParameters {
             engine_id: &[],
             engine_boots: BOOTS as i64,

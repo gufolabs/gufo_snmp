@@ -185,6 +185,7 @@ mod tests {
             0x91, 0xc8, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x30, 0x00,
         ];
         let empty: [u8; 0] = [];
+        let arena = Arena::default();
         let msg = SnmpV3Message {
             msg_id: 37320,
             flag_auth: false,
@@ -202,7 +203,7 @@ mod tests {
                 engine_id: &empty,
                 pdu: SnmpPdu::GetRequest(SnmpGet {
                     request_id: 37320,
-                    vars: vec![],
+                    vars: Vec::new_in(&arena),
                 }),
             }),
         };

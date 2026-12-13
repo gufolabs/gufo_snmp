@@ -6,6 +6,7 @@
 // ------------------------------------------------------------------------
 
 use super::ERR_AUTHORIZATION_ERROR;
+use super::get::count_varbinds;
 use super::value::SnmpValue;
 use crate::ber::{
     BerDecoder, SnmpInt, SnmpOid, SnmpRelativeOid, SnmpSequence, TAG_OBJECT_ID, TAG_RELATIVE_OID,
@@ -43,8 +44,10 @@ impl<'a> SnmpGetResponse<'a> {
         if !tail.is_empty() {
             return Err(SnmpError::TrailingData);
         }
+        // Pre-count the varbind TLVs for the exact capacity
+        let n = count_varbinds(vb.0)?;
         let mut v_tail = vb.0;
-        let mut vars: Vec<SnmpVar, &Arena> = Vec::with_capacity_in(4, arena);
+        let mut vars: Vec<SnmpVar, &Arena> = Vec::with_capacity_in(n, arena);
         while !v_tail.is_empty() {
             // Parse enclosing sequence
             let (rest, vs) = SnmpSequence::from_ber(v_tail)?;

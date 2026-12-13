@@ -314,14 +314,15 @@ mod tests {
             0x30, 0x0b, 0x06, 0x07, 0x2b, 0x06, 0x01, 0x02, 0x01, 0x01, 0x02, 0x05, 0x00,
         ];
         let community = [0x70u8, 0x75, 0x62, 0x6c, 0x69, 0x63];
+        let arena = crate::buf::Arena::default();
+        let mut vars = Vec::with_capacity_in(2, &arena);
+        vars.push(SnmpOid::try_from_in("1.3.6.1.2.1.1.3", &arena)?);
+        vars.push(SnmpOid::try_from_in("1.3.6.1.2.1.1.2", &arena)?);
         let msg = SnmpV1Message {
             community: &community,
             pdu: SnmpPdu::GetRequest(SnmpGet {
                 request_id: 0x63ccac7d,
-                vars: vec![
-                    SnmpOid::try_from("1.3.6.1.2.1.1.3")?,
-                    SnmpOid::try_from("1.3.6.1.2.1.1.2")?,
-                ],
+                vars,
             }),
         };
         let mut buf = Buffer::default();
