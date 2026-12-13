@@ -277,7 +277,12 @@ pub(crate) fn encode_oid_into(value: &str, buf: &mut [u8]) -> SnmpResult<usize> 
     let second = iter.next().ok_or(SnmpError::InvalidData)??.min(39) as u8;
     let mut pos = 0usize;
     buf.get_mut(pos).ok_or(SnmpError::OutOfBuffer)?;
-    buf[pos] = 40 * first + second;
+    // Combined first arc: 40 * first + second. Computed in u32
+    // and range-checked: (6, 39) = 279 does not fit a byte
+    // and would overflow u8 arithmetic (panic in debug, silent
+    // corruption in release).
+    let combined = u32::from(first) * 40 + u32::from(second);
+    buf[pos] = combined.try_into().map_err(|_| SnmpError::InvalidData)?;
     pos += 1;
     // Push other elements
     for sr in iter {
@@ -374,10 +379,20 @@ mod test {
 
     #[test_case("1.3.6.999.3", vec![43, 6, 135, 103, 3]; "1")]
     #[test_case("1.3.6.1.2.1.1.5.0", vec![43, 6, 1, 2, 1, 1, 5, 0]; "2")]
+    #[test_case("2.39", vec![119]; "combined arc high but fits")]
+    #[test_case("6.15", vec![255]; "combined arc at byte max")]
     fn test_try_from_str(data: &str, expected: Vec<u8>) -> SnmpResult<()> {
         let oid = SnmpOid::try_from(data)?;
         assert_eq!(oid.0, expected);
         Ok(())
+    }
+
+    // The combined first arc overflows a byte for
+    // (first, second) above (6, 15); must error, not panic
+    #[test]
+    fn test_try_from_str_overflow() {
+        assert!(SnmpOid::try_from("6.16").is_err());
+        assert!(SnmpOid::try_from("6.20").is_err());
     }
 
     #[test_case("1.3.6", "1.3", false; "1")]

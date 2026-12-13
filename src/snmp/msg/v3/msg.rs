@@ -14,14 +14,14 @@ use crate::error::{SnmpError, SnmpResult};
 use crate::snmp::SNMP_V3;
 
 pub struct SnmpV3Message<'a> {
-    pub msg_id: i64,
+    pub(crate) msg_id: i64,
     //pub context_engine_id: &'a [u8],
     //pub context_engine_name: &'a [u8],
-    pub flag_auth: bool,
-    pub flag_priv: bool,
-    pub flag_report: bool,
-    pub usm: UsmParameters<'a>,
-    pub data: MsgData<'a>,
+    pub(crate) flag_auth: bool,
+    pub(crate) flag_priv: bool,
+    pub(crate) flag_report: bool,
+    pub(crate) usm: UsmParameters<'a>,
+    pub(crate) data: MsgData<'a>,
 }
 
 const V3_BER: [u8; 3] = [TAG_INT, 1, SNMP_V3];

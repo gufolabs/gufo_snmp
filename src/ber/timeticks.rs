@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: SNMP Application Class TimeTicks
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -18,12 +18,19 @@ impl<'a> BerDecoder<'a> for SnmpTimeTicks {
 
     // Implement RFC
     fn decode(i: &'a [u8], h: &BerHeader) -> SnmpResult<Self> {
-        let v = i
-            .iter()
-            .take(h.length)
-            .map(|x| *x as u32)
-            .reduce(|acc, x| (acc << 8) | x)
-            .unwrap_or(0);
+        let content = &i[..h.length.min(i.len())];
+        // Skip leading zero octets (non-minimal encoding). The value
+        // fits in u32 only if the significant part is at most 4
+        // octets, which also keeps the shifts below overflow.
+        let start = content.iter().take_while(|&&b| b == 0).count();
+        let rest = &content[start..];
+        if rest.len() > 4 {
+            return Err(SnmpError::InvalidData);
+        }
+        let mut v: u32 = 0;
+        for &b in rest {
+            v = (v << 8) | u32::from(b);
+        }
         Ok(SnmpTimeTicks(v))
     }
 }
@@ -49,6 +56,14 @@ mod tests {
         let (tail, tt) = SnmpTimeTicks::from_ber(&data)?;
         assert_eq!(tail.len(), 0);
         assert_eq!(tt.0, expected);
+        Ok(())
+    }
+
+    // A 5-octet TIMETICKS cannot be represented in u32: must error, not truncate.
+    #[test]
+    fn test_too_long() -> SnmpResult<()> {
+        let data = [0x43, 5, 0xaa, 0, 0x89, 0x92, 0xdb];
+        assert!(SnmpTimeTicks::from_ber(&data).is_err());
         Ok(())
     }
 }

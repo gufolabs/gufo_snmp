@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: BER INTEGER Class
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -20,22 +20,27 @@ impl<'a> BerDecoder<'a> for SnmpInt {
 
     // Implement X.690 pp 8.3: Encoding of an integer value
     fn decode(i: &'a [u8], h: &BerHeader) -> SnmpResult<Self> {
-        if h.is_empty() {
+        let content = &i[..h.length.min(i.len())];
+        if content.is_empty() {
             return Ok(SnmpInt(0));
         }
-        let v = i
-            .iter()
-            .take(h.length)
-            .map(|x| *x as i64)
-            .reduce(|acc, x| (acc << 8) | x)
-            .unwrap_or(0);
-        Ok(SnmpInt(if i[0] & 0x80 == 0 {
-            v
+        // The last eight octets carry the value; everything before
+        // must be redundant sign extension (non-minimal encoding).
+        let (prefix, rest) = content.split_at(content.len().saturating_sub(8));
+        let sign_byte: u8 = if rest[0] & 0x80 != 0 { 0xff } else { 0x00 };
+        if !prefix.iter().all(|&b| b == sign_byte) {
+            return Err(SnmpError::InvalidData);
+        }
+        let mut v: u64 = 0;
+        for &b in rest {
+            v = (v << 8) | u64::from(b);
+        }
+        let value: i64 = if rest.len() == 8 || rest[0] & 0x80 == 0 {
+            v as i64
         } else {
-            // Negative number
-            let m = 1 << (8 * h.length);
-            v - m
-        }))
+            (v as i64) - (1i64 << (8 * rest.len()))
+        };
+        Ok(SnmpInt(value))
     }
 }
 
@@ -165,6 +170,28 @@ mod tests {
         Ok(())
     }
 
+    // A 9-octet INTEGER cannot be represented in i64: must error, not truncate.
+    #[test]
+    fn test_int_too_long() -> SnmpResult<()> {
+        let data = [2u8, 9, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        assert!(SnmpInt::from_ber(&data).is_err());
+        Ok(())
+    }
+
+    // An 8-octet negative INTEGER (i64::MIN) must not overflow the sign shift
+    // (`1 << 64` would panic); the accumulator is already sign-extended.
+    #[test]
+    fn test_int_full_width() -> SnmpResult<()> {
+        let (tail, v) = SnmpInt::from_ber(&[2u8, 8, 0x80, 0, 0, 0, 0, 0, 0, 0])?;
+        assert_eq!(tail.len(), 0);
+        assert_eq!(v.0, i64::MIN);
+        let (tail, v) =
+            SnmpInt::from_ber(&[2u8, 8, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])?;
+        assert_eq!(tail.len(), 0);
+        assert_eq!(v.0, i64::MAX);
+        Ok(())
+    }
+
     #[test]
     fn test_encode() -> SnmpResult<()> {
         let mut buf = Buffer::default();
@@ -185,6 +212,39 @@ mod tests {
             si.push_ber(&mut buf)?;
             assert_eq!(buf.data(), &expected[i]);
         }
+        Ok(())
+    }
+
+    // i64::MIN sign-extended to 9 octets: still decodes to i64::MIN.
+    #[test]
+    fn test_sign_extended() -> SnmpResult<()> {
+        let data: [u8; 11] = [
+            0x02, 0x09, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let (tail, n) = SnmpInt::from_ber(&data)?;
+        assert_eq!(tail.len(), 0);
+        assert_eq!(n.0, i64::MIN);
+        Ok(())
+    }
+
+    // Non-minimal (leading-zero) encoding of 42 (5 octets): still 42.
+    #[test]
+    fn test_leading_zero_padding() -> SnmpResult<()> {
+        let data: [u8; 7] = [0x02, 0x05, 0x00, 0x00, 0x00, 0x00, 0x2a];
+        let (tail, n) = SnmpInt::from_ber(&data)?;
+        assert_eq!(tail.len(), 0);
+        assert_eq!(n.0, 42);
+        Ok(())
+    }
+
+    // A 9-octet INTEGER whose prefix contradicts the sign of the
+    // significant part (equals i64::MIN - 1) must be rejected.
+    #[test]
+    fn test_sign_mismatch() -> SnmpResult<()> {
+        let data: [u8; 11] = [
+            0x02, 0x09, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        ];
+        assert!(SnmpInt::from_ber(&data).is_err());
         Ok(())
     }
 }

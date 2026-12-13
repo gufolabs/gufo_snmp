@@ -14,8 +14,8 @@ use crate::snmp::SNMP_V2C;
 use crate::snmp::pdu::SnmpPdu;
 
 pub struct SnmpV2cMessage<'a> {
-    pub community: &'a [u8],
-    pub pdu: SnmpPdu<'a>,
+    pub(crate) community: &'a [u8],
+    pub(crate) pdu: SnmpPdu<'a>,
 }
 
 const V2C_BER: [u8; 3] = [TAG_INT, 1, SNMP_V2C];

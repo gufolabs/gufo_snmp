@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: BER REAL Class
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -41,13 +41,29 @@ impl<'a> BerDecoder<'a> for SnmpReal {
 
                 // 8.5.7.4 Bits 2 to 1 of the first contents octet
                 // shall encode the format of the exponent as follows:
-                let ln = (f & 0x03) as usize + 2;
-                let e = SnmpReal::parse_u32(&i[1..ln]) as i32;
-                let mut v: f64 = SnmpReal::parse_u32(&i[ln..]).into();
+                // 00 => 1-octet, 01 => 2-octet, 10 => 4-octet, 11 => reserved
+                let ln = match f & 0x03 {
+                    0 => 2,
+                    1 => 3,
+                    2 => 5,
+                    _ => return Err(SnmpError::InvalidData),
+                };
+                // The exponent must fit in the contents octets
+                let e = match i.get(1..ln).map(SnmpReal::parse_u32) {
+                    Some(e) => e as i32,
+                    None => return Err(SnmpError::InvalidData),
+                };
+                // Mantissa: the remaining contents octets
+                let Some(mantissa) = i.get(ln..) else {
+                    return Err(SnmpError::InvalidData);
+                };
+                let mut v: f64 = SnmpReal::parse_u32(mantissa).into();
                 // 8.5.7.3: Bits 4 to 3 of the first contents octet shall
                 // encode the value of the binary scaling factor F
-                // as an unsigned binary integer.
+                // as an unsigned binary integer (the mantissa is
+                // multiplied by 2^F).
                 match (f & 0x0c) >> 2 {
+                    0 => {}
                     1 => v *= 2.0,
                     2 => v *= 4.0,
                     3 => v *= 8.0,
@@ -57,12 +73,12 @@ impl<'a> BerDecoder<'a> for SnmpReal {
                 // shall encode the value of the base B' as follows:
                 // Bits6to5 => Base
                 // 00 => base 2
-                // 01 => base 8
+                // 01 => base 10
                 // 10 => base 16
                 // 11 => Reserved for further editions of this Recommendation | International Standard.
                 let base: f64 = match f & 0x30 {
                     0 => 2.0,
-                    0x10 => 8.0,
+                    0x10 => 10.0,
                     0x20 => 16.0,
                     _ => return Err(SnmpError::InvalidData),
                 };
@@ -189,6 +205,61 @@ mod tests {
         assert_eq!(tail.len(), 0);
         Ok(())
     }
+    #[test]
+    fn test_binary_real() -> SnmpResult<()> {
+        // Binary encoding (bit 8 set):
+        // value = mantissa * 2^F * base^exponent
+        let data = [
+            // base 2,  F=0, 1-octet exp, +: 5 * 1 * 2^1  = 10
+            vec![9u8, 3, 0x80, 0x01, 0x05],
+            // base 10, F=0, 1-octet exp, +: 5 * 1 * 10^1 = 50
+            vec![9u8, 3, 0x90, 0x01, 0x05],
+            // base 16, F=1, 1-octet exp, -: -(3 * 2 * 16^2) = -1536
+            vec![9u8, 3, 0xe4, 0x02, 0x03],
+            // base 2,  F=0, 4-octet exp, +: 5 * 1 * 2^2  = 20
+            vec![9u8, 6, 0x82, 0x00, 0x00, 0x00, 0x02, 0x05],
+        ];
+        let expected = [10.0, 50.0, -1536.0, 20.0];
+        for i in 0..data.len() {
+            let (tail, v) = SnmpReal::from_ber(&data[i])?;
+            let diff = (v.0 - expected[i]).abs();
+            assert!(diff < EPSILON);
+            assert_eq!(tail.len(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_binary_real_invalid_exponent_format() -> SnmpResult<()> {
+        // bits 2-1 = 11 is a reserved exponent format: must error
+        let data = [9u8, 3, 0x83, 0x01, 0x05];
+        let r = SnmpReal::from_ber(&data);
+        assert!(r.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_decimal_real_strict_repr() -> SnmpResult<()> {
+        // 8.5.8: decimal encoding requires bits 8-7 = 00 and
+        // bits 6-1 to be exactly 1/2/3 (NR1/NR2/NR3).
+        // A format byte with bit 6 set (e.g. 0x21, bits 6-1 = 33)
+        // is invalid and must be rejected, not silently accepted.
+        let data = [9u8, 2, 0x21, 0x34];
+        let r = SnmpReal::from_ber(&data);
+        assert!(r.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_binary_truncated() -> SnmpResult<()> {
+        // Binary encoding (base 2, exp format 1 byte) but
+        // the exponent does not fit: must error, not panic
+        let data = [9u8, 1, 0x80];
+        let r = SnmpReal::from_ber(&data);
+        assert!(r.is_err());
+        Ok(())
+    }
+
     #[test]
     fn test_minus_zero() -> SnmpResult<()> {
         let data = [9u8, 1, 0x43];

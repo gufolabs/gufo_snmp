@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: BIT STRING type
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -18,15 +18,21 @@ impl<'a> BerDecoder<'a> for SnmpBitString {
 
     // Implement X.690 pp 8.6: Encoding of a bitstring value
     fn decode(i: &'a [u8], h: &BerHeader) -> SnmpResult<Self> {
-        if h.length == 0 || h.length > 10 {
+        // content: <unused-bits octet> <payload octets (up to 8)>
+        if h.length == 0 || h.length > 9 {
             return Err(SnmpError::InvalidData);
         }
         if h.length == 1 {
             return Ok(Self(0));
         }
-        // data is: <unused bits> <payload>
         let unused = i[0];
-        let payload = &i[1..];
+        // The unused-bits octet must be 0-7 (padding in the last octet);
+        // a larger value would overflow the shift below.
+        if unused > 7 {
+            return Err(SnmpError::InvalidData);
+        }
+        // data is: <unused bits> <payload>
+        let payload = &i[1..h.length];
         // Align to 8 bytes
         let mut buf = [0u8; 8];
         let start = 8 - payload.len();
@@ -71,6 +77,26 @@ mod tests {
             assert_eq!(tail.len(), 0);
             assert_eq!(v.0, expected[i]);
         }
+        Ok(())
+    }
+
+    // A 10-byte BIT STRING (1 unused + 9 payload) overflows the u64:
+    // `8 - payload.len()` underflows. Must error, not panic.
+    #[test]
+    fn test_bit_string_too_long() -> SnmpResult<()> {
+        let data = [3u8, 10, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let r = SnmpBitString::from_ber(&data);
+        assert!(r.is_err());
+        Ok(())
+    }
+
+    // unused-bits octet >= 8 would overflow `value >> unused`.
+    // Must error, not panic.
+    #[test]
+    fn test_bit_string_bad_unused() -> SnmpResult<()> {
+        let data = [3u8, 2, 0xff, 0x00];
+        let r = SnmpBitString::from_ber(&data);
+        assert!(r.is_err());
         Ok(())
     }
 }

@@ -24,7 +24,7 @@ impl<'a> MsgData<'a> {
             return Err(SnmpError::Incomplete);
         }
         Ok(if i[0] == TAG_OCTET_STRING {
-            // Encryped
+            // Encrypted
             let (_, os) = SnmpOctetString::from_ber(i)?;
             MsgData::Encrypted(os.0)
         } else {

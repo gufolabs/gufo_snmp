@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: GetBulk PDU Parser
 // ------------------------------------------------------------------------
-// Copyright (C) 2023, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -92,5 +92,30 @@ impl SnmpGetBulk<'_> {
         // Parse null
         let (_, _) = SnmpNull::from_ber(tail)?;
         Ok((rest, oid))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A trailing byte after the varbind-list is rejected
+    #[test]
+    fn test_trailing_data() {
+        let arena = Arena::default();
+        let mut data: Vec<u8> = vec![
+            0x02, 0x01, 0x01, // rid
+            0x02, 0x01, 0x00, // non-repeaters
+            0x02, 0x01, 0x00, // max-repetitions
+            0x30, 0x09, // varbind-list
+            0x30, 0x07, // varbind
+            0x06, 0x03, 0x2b, 0x06, 0x01, // OID 1.3.6.1
+            0x05, 0x00, // NULL
+        ];
+        data.push(0xff);
+        assert!(matches!(
+            SnmpGetBulk::try_from_in(&data, &arena),
+            Err(SnmpError::TrailingData)
+        ));
     }
 }
