@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: SnmpVar struct
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -16,7 +16,7 @@ use crate::ber::{
 };
 use crate::error::SnmpError;
 use nom::{Err, IResult};
-use pyo3::{Bound, IntoPyObject, PyAny, Python};
+use pyo3::{Bound, IntoPyObject, PyAny, Python, types::PyNone};
 
 pub enum SnmpValue<'a> {
     Bool(SnmpBool),
@@ -61,7 +61,7 @@ impl SnmpValue<'_> {
                     TAG_OBJECT_DESCRIPTOR => {
                         SnmpValue::ObjectDescriptor(SnmpObjectDescriptor::decode(tail, &hdr)?)
                     }
-                    TAG_REAL => SnmpValue::Real(SnmpReal::decode(i, &hdr)?),
+                    TAG_REAL => SnmpValue::Real(SnmpReal::decode(tail, &hdr)?),
                     //
                     _ => {
                         return Err(Err::Failure(SnmpError::UnsupportedTag(format!(
@@ -128,10 +128,18 @@ impl<'py> IntoPyObject<'py> for &SnmpValue<'_> {
     type Error = SnmpError;
 
     fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        // Marker values carry no data; they are resolved by
+        // the operation layer before conversion
+        if let SnmpValue::NoSuchObject | SnmpValue::NoSuchInstance = self {
+            return Err(SnmpError::NoSuchInstance);
+        }
+        if let SnmpValue::EndOfMibView = self {
+            return Err(SnmpError::InvalidData);
+        }
         Ok(match self {
             SnmpValue::Bool(x) => x.into_pyobject(py)?,
             SnmpValue::Int(x) => x.into_pyobject(py)?,
-            SnmpValue::Null => todo!("None"),
+            SnmpValue::Null => PyNone::get(py).as_any().to_owned(),
             SnmpValue::BitString(x) => x.into_pyobject(py)?,
             SnmpValue::OctetString(x) => x.into_pyobject(py)?,
             SnmpValue::Oid(x) => x.into_pyobject(py)?,
@@ -144,8 +152,10 @@ impl<'py> IntoPyObject<'py> for &SnmpValue<'_> {
             SnmpValue::Opaque(x) => x.into_pyobject(py)?,
             SnmpValue::Counter64(x) => x.into_pyobject(py)?,
             SnmpValue::UInteger32(x) => x.into_pyobject(py)?,
-            SnmpValue::NoSuchObject | SnmpValue::NoSuchInstance => todo!("never should be passed"),
-            SnmpValue::EndOfMibView => todo!("never should be passed"),
+            // Unreachable: filtered out above
+            SnmpValue::NoSuchObject | SnmpValue::NoSuchInstance | SnmpValue::EndOfMibView => {
+                unreachable!()
+            }
         })
     }
 }
@@ -263,6 +273,24 @@ mod tests {
             Err(SnmpError::UnexpectedTag)
         }
     }
+
+    // Regression: REAL content must be passed to the decoder,
+    // not the full TLV (which misreads the tag as the format byte)
+    #[test]
+    fn test_real_with_content() -> SnmpResult<()> {
+        // NR1 decimal encoding of 456
+        let data = [9u8, 4, 0x01, 0x34, 0x35, 0x36];
+        let (tail, value) = SnmpValue::from_ber(&data)?;
+        assert_eq!(tail.len(), 0);
+        if let SnmpValue::Real(x) = value {
+            let v: f64 = x.into();
+            assert!((v - 456.0).abs() < 1e-9);
+            Ok(())
+        } else {
+            Err(SnmpError::UnexpectedTag)
+        }
+    }
+
     #[test]
     fn test_ipaddress() -> SnmpResult<()> {
         let data = [0x40, 0x4, 127, 0, 0, 1];

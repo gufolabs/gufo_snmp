@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: GET PDU Parser
 // ------------------------------------------------------------------------
-// Copyright (C) 2023, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -13,8 +13,8 @@ use nom::IResult;
 const DOUBLE_ZEROES: [u8; 6] = [2u8, 1, 0, 2, 1, 0];
 
 pub struct SnmpGet<'a> {
-    pub request_id: i64,
-    pub vars: Vec<SnmpOid<'a>, &'a Arena>,
+    pub(crate) request_id: i64,
+    pub(crate) vars: Vec<SnmpOid<'a>, &'a Arena>,
 }
 
 impl<'a> SnmpGet<'a> {

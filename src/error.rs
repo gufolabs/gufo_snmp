@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: SnmpError
 // ------------------------------------------------------------------------
-// Copyright (C) 2023, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -22,7 +22,7 @@ pub enum SnmpError {
     Incomplete,
     /// Other tag is expected
     UnexpectedTag, // @todo: Expand
-    /// Unexpecetd tag format
+    /// Unexpected tag format
     InvalidTagFormat,
     /// Unknown PDU type
     UnknownPdu,
@@ -34,7 +34,7 @@ pub enum SnmpError {
     InvalidKey,
     /// Unimplemented tag
     UnsupportedTag(String),
-    /// Data beyound PDU
+    /// Data beyond PDU
     TrailingData,
     /// Unsupported SNMP version
     InvalidVersion(u8),

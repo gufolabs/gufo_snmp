@@ -35,7 +35,7 @@ pub enum SnmpPdu<'a> {
     GetNextRequest(SnmpGet<'a>),
     GetResponse(SnmpGetResponse<'a>),
     GetBulkRequest(SnmpGetBulk<'a>),
-    Report(SnmpReport<'a>),
+    Report(SnmpReport),
 }
 
 impl<'a> SnmpPdu<'a> {

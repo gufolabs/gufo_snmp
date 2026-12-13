@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: BER REAL Class
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -42,8 +42,16 @@ impl<'a> BerDecoder<'a> for SnmpReal {
                 // 8.5.7.4 Bits 2 to 1 of the first contents octet
                 // shall encode the format of the exponent as follows:
                 let ln = (f & 0x03) as usize + 2;
-                let e = SnmpReal::parse_u32(&i[1..ln]) as i32;
-                let mut v: f64 = SnmpReal::parse_u32(&i[ln..]).into();
+                // The exponent must fit in the contents octets
+                let e = match i.get(1..ln).map(SnmpReal::parse_u32) {
+                    Some(e) => e as i32,
+                    None => return Err(SnmpError::InvalidData),
+                };
+                // Mantissa: the remaining contents octets
+                let Some(mantissa) = i.get(ln..) else {
+                    return Err(SnmpError::InvalidData);
+                };
+                let mut v: f64 = SnmpReal::parse_u32(mantissa).into();
                 // 8.5.7.3: Bits 4 to 3 of the first contents octet shall
                 // encode the value of the binary scaling factor F
                 // as an unsigned binary integer.
@@ -189,6 +197,16 @@ mod tests {
         assert_eq!(tail.len(), 0);
         Ok(())
     }
+    #[test]
+    fn test_binary_truncated() -> SnmpResult<()> {
+        // Binary encoding (base 2, exp format 1 byte) but
+        // the exponent does not fit: must error, not panic
+        let data = [9u8, 1, 0x80];
+        let r = SnmpReal::from_ber(&data);
+        assert!(r.is_err());
+        Ok(())
+    }
+
     #[test]
     fn test_minus_zero() -> SnmpResult<()> {
         let data = [9u8, 1, 0x43];

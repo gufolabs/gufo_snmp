@@ -27,8 +27,8 @@ pub struct SnmpGetResponse<'a> {
 }
 
 pub struct SnmpVar<'a> {
-    pub oid: SnmpOid<'a>,
-    pub value: SnmpValue<'a>,
+    pub(crate) oid: SnmpOid<'a>,
+    pub(crate) value: SnmpValue<'a>,
 }
 
 impl<'a> SnmpGetResponse<'a> {
@@ -55,7 +55,11 @@ impl<'a> SnmpGetResponse<'a> {
             // Parse enclosing sequence
             let (rest, vs) = SnmpSequence::from_ber(v_tail)?;
             // Parse oid. May be either absolute or relative
-            let (tail, oid) = match vs.0[0] as Tag {
+            let Some(&first) = vs.0.first() else {
+                // An empty varbind sequence is malformed
+                return Err(SnmpError::InvalidData);
+            };
+            let (tail, oid) = match first as Tag {
                 TAG_OBJECT_ID => SnmpOid::from_ber(vs.0)?,
                 TAG_RELATIVE_OID => {
                     if vars.is_empty() {

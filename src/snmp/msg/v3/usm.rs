@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: SNMP v3 User-based Security Model (USM)
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-24, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -12,12 +12,12 @@ use crate::buf::Buffer;
 use crate::error::{SnmpError, SnmpResult};
 
 pub struct UsmParameters<'a> {
-    pub engine_id: &'a [u8],
-    pub engine_boots: i64,
-    pub engine_time: i64,
-    pub user_name: &'a [u8],
-    pub auth_params: &'a [u8],
-    pub privacy_params: &'a [u8],
+    pub(crate) engine_id: &'a [u8],
+    pub(crate) engine_boots: i64,
+    pub(crate) engine_time: i64,
+    pub(crate) user_name: &'a [u8],
+    pub(crate) auth_params: &'a [u8],
+    pub(crate) privacy_params: &'a [u8],
 }
 
 impl<'a> TryFrom<&'a [u8]> for UsmParameters<'a> {

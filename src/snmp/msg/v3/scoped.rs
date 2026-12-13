@@ -11,8 +11,8 @@ use crate::error::SnmpResult;
 use crate::snmp::pdu::SnmpPdu;
 
 pub struct ScopedPdu<'a> {
-    pub engine_id: &'a [u8],
-    pub pdu: SnmpPdu<'a>,
+    pub(crate) engine_id: &'a [u8],
+    pub(crate) pdu: SnmpPdu<'a>,
 }
 
 const EMPTY_BER: [u8; 2] = [TAG_OCTET_STRING, 0];

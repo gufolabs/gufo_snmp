@@ -132,7 +132,7 @@ impl GetIter {
         }
     }
     // Save oid for next request.
-    // Return true if next request may be send or return false otherwise
+    // Return true if a next request may be sent, or false otherwise
     pub fn set_next_oid(&mut self, oid: &SnmpOid) -> bool {
         if SnmpOid(Cow::Borrowed(self.start_oid.as_bytes())).starts_with(oid) {
             self.next_oid.store(oid);

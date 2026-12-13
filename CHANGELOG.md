@@ -23,6 +23,12 @@ To see unreleased changes, please see the [CHANGELOG on the main branch guide](h
 * Bumped PyO3 to 0.30.
 * Hot-path scratch memory (request OIDs and response varbind lists) is allocated from a per-session arena allocator, eliminating per-allocation heap traffic and reducing allocator pressure.
 
+### Fixed
+
+* Fixed parsing of REAL values in SNMP responses: the decoder was passed the full TLV instead of the content octets, so any non-empty REAL value failed to decode.
+* Hardened BER parsing against malformed input: truncated long-form tags, truncated long-form lengths, indefinite-length encodings, empty varbind sequences, and truncated binary REAL encodings now return a clean error instead of panicking.
+* Fixed a potential integer overflow when encoding OIDs whose combined first arc exceeds 255 (e.g. `6.16`); such values now raise an error instead of panicking (debug) or producing a corrupted encoding (release).
+
 ### Removed
 
 * Python 3.10 support.

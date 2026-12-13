@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: BER Option Class
 // ------------------------------------------------------------------------
-// Copyright (C) 2023, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -10,8 +10,8 @@ use crate::error::{SnmpError, SnmpResult};
 use nom::{Err, IResult};
 
 pub struct SnmpOption<'a> {
-    pub tag: Tag,
-    pub value: &'a [u8],
+    pub(crate) tag: Tag,
+    pub(crate) value: &'a [u8],
 }
 
 impl<'a> BerDecoder<'a> for SnmpOption<'a> {
