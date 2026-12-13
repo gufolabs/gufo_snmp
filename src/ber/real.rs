@@ -19,14 +19,16 @@ impl<'a> BerDecoder<'a> for SnmpReal {
 
     // Implement X.690 pp 8.5: Encoding of a real value
     fn decode(i: &'a [u8], h: &BerHeader) -> SnmpResult<Self> {
-        // zero-sized is a zero
         // 8.5.2: If the real value is the value plus zero,
         // there shall be no contents octets in the encoding.
         if h.is_empty() {
             return Ok(SnmpReal(0.0));
         }
+        // Contents are bounded by the header length; the rest of
+        // the buffer belongs to the next TLV.
+        let content = &i[..h.length.min(i.len())];
         // 8.5.6: Check encoding
-        Ok(SnmpReal(match i[0] {
+        Ok(SnmpReal(match content[0] {
             f if f & 0x80 == 0x80 => {
                 // 8.5.7: Binary encoding
 
@@ -48,16 +50,20 @@ impl<'a> BerDecoder<'a> for SnmpReal {
                     2 => 5,
                     _ => return Err(SnmpError::InvalidData),
                 };
-                // The exponent must fit in the contents octets
-                let e = match i.get(1..ln).map(SnmpReal::parse_u32) {
+                // The exponent is a two's-complement integer
+                let e = match content.get(1..ln).map(Self::parse_u32) {
                     Some(e) => e as i32,
                     None => return Err(SnmpError::InvalidData),
                 };
-                // Mantissa: the remaining contents octets
-                let Some(mantissa) = i.get(ln..) else {
+                // Mantissa: an arbitrary-length unsigned integer,
+                // accumulated in f64 (values beyond 53 bits round)
+                let Some(mantissa) = content.get(ln..) else {
                     return Err(SnmpError::InvalidData);
                 };
-                let mut v: f64 = SnmpReal::parse_u32(mantissa).into();
+                let mut v: f64 = 0.0;
+                for &b in mantissa {
+                    v = v * 256.0 + f64::from(b);
+                }
                 // 8.5.7.3: Bits 4 to 3 of the first contents octet shall
                 // encode the value of the binary scaling factor F
                 // as an unsigned binary integer (the mantissa is
@@ -67,7 +73,7 @@ impl<'a> BerDecoder<'a> for SnmpReal {
                     1 => v *= 2.0,
                     2 => v *= 4.0,
                     3 => v *= 8.0,
-                    _ => return Err(SnmpError::InvalidData),
+                    _ => unreachable!(),
                 }
                 // 8.5.7.2: Bits 6 to 5 of the first contents octets
                 // shall encode the value of the base B' as follows:
@@ -99,20 +105,9 @@ impl<'a> BerDecoder<'a> for SnmpReal {
                 // The choice of ISO 6093 number representation is specified
                 // by bits 6 to 1 of the first contents octet as follows:
                 match f & 0x3f {
-                    // ISO 6093 NR1: i.e. 456
-                    1 => {
-                        let s = from_utf8(&i[1..]).map_err(|_| SnmpError::InvalidData)?;
-                        let v = s.parse::<i32>().map_err(|_| SnmpError::InvalidData)?;
-                        v.into()
-                    }
-                    // ISO 6093 NR2: i.e. 456.7
-                    2 => {
-                        let s = from_utf8(&i[1..]).map_err(|_| SnmpError::InvalidData)?;
-                        s.parse::<f64>().map_err(|_| SnmpError::InvalidData)?
-                    }
-                    // ISO 6093 NR3: i.e. 4567e-1
-                    3 => {
-                        let s = from_utf8(&i[1..]).map_err(|_| SnmpError::InvalidData)?;
+                    // ISO 6093 NR1/NR2/NR3: i.e. 456, 456.7, 4567e-1
+                    1 | 2 | 3 => {
+                        let s = from_utf8(&content[1..]).map_err(|_| SnmpError::InvalidData)?;
                         s.parse::<f64>().map_err(|_| SnmpError::InvalidData)?
                     }
                     _ => return Err(SnmpError::InvalidData),
@@ -266,6 +261,48 @@ mod tests {
         let (tail, v) = SnmpReal::from_ber(&data)?;
         assert_eq!(v.0, -0.0);
         assert!(v.0.is_sign_negative());
+        assert_eq!(tail.len(), 0);
+        Ok(())
+    }
+
+    // The contents must be bounded by the header length; a REAL
+    // followed by another TLV must not swallow the next varbind.
+    #[test]
+    fn test_real_followed_by_next_tlv() -> SnmpResult<()> {
+        // NR1 456 followed by a NULL TLV
+        let data = [9u8, 4, 0x01, 0x34, 0x35, 0x36, 5, 0];
+        let (tail, v) = SnmpReal::from_ber(&data)?;
+        assert!((v.0 - 456.0).abs() < EPSILON);
+        assert_eq!(tail, &[5u8, 0]);
+        // Binary base 2, F=0, exp=1, mantissa=5, followed by NULL
+        let data = [9u8, 3, 0x80, 0x01, 0x05, 5, 0];
+        let (tail, v) = SnmpReal::from_ber(&data)?;
+        assert!((v.0 - 10.0).abs() < EPSILON);
+        assert_eq!(tail, &[5u8, 0]);
+        Ok(())
+    }
+
+    // The mantissa may span more than four octets; it must be
+    // decoded (with rounding), not truncated or panicked on.
+    #[test]
+    fn test_binary_real_long_mantissa() -> SnmpResult<()> {
+        // base 2, F=0, exp=0, 6-octet mantissa 5 => 5.0
+        let data = [9u8, 8, 0x80, 0x00, 0, 0, 0, 0, 0, 5];
+        let (tail, v) = SnmpReal::from_ber(&data)?;
+        assert!((v.0 - 5.0).abs() < EPSILON);
+        assert_eq!(tail.len(), 0);
+        Ok(())
+    }
+
+    // NR1 fields are parsed as f64: integers beyond i32 still decode.
+    #[test]
+    fn test_real_nr1_large() -> SnmpResult<()> {
+        let data = [
+            9u8, 16, 0x01, b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'0', b'1', b'2',
+            b'3', b'4', b'5',
+        ];
+        let (tail, v) = SnmpReal::from_ber(&data)?;
+        assert!((v.0 - 1.23456789012345e14).abs() < 1.0);
         assert_eq!(tail.len(), 0);
         Ok(())
     }
