@@ -108,8 +108,10 @@ impl TryFrom<&SnmpOid<'_>> for String {
     type Error = SnmpError;
 
     fn try_from(value: &SnmpOid) -> Result<Self, Self::Error> {
-        // Worst case: 11 bytes of dotted form per BER byte
-        let mut v = Vec::with_capacity(value.0.len() * 11 + 2);
+        // Worst case is 11 chars per 5-byte sub-identifier
+        // (10 digits + dot), i.e. 2.2 per BER byte; 3 per byte
+        // leaves headroom for the combined first arc
+        let mut v = Vec::with_capacity(value.0.len() * 3 + 3);
         write_dotted(&value.0, &mut VecSink { v: &mut v }).map_err(|_| SnmpError::InvalidData)?;
         // SAFETY: `write_dotted` writes ASCII digits and dots only
         Ok(unsafe { String::from_utf8_unchecked(v) })
@@ -462,6 +464,15 @@ mod test {
     fn test_write_dotted_subid_overflow() -> SnmpResult<()> {
         // A 5-byte sub-identifier beyond 2^32 - 1 must be rejected
         let oid = SnmpOid::from(vec![43u8, 6, 0xBF, 0xFF, 0xFF, 0xFF, 0x7F]);
+        assert!(String::try_from(&oid).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_write_dotted_subid_too_long() -> SnmpResult<()> {
+        // A sub-identifier in 6 or more base-128 bytes must be
+        // rejected even if its value would fit into `u32`
+        let oid = SnmpOid::from(vec![43u8, 6, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7F]);
         assert!(String::try_from(&oid).is_err());
         Ok(())
     }
