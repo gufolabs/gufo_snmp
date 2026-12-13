@@ -27,6 +27,7 @@ pub const TAG_NULL: Tag = 0x5;
 pub const TAG_OBJECT_ID: Tag = 0x6;
 pub const TAG_OBJECT_DESCRIPTOR: Tag = 0x7;
 pub const TAG_REAL: Tag = 0x9;
+pub const TAG_ENUMERATED: Tag = 0x0a;
 pub const TAG_SEQUENCE: Tag = 0x10;
 pub const TAG_RELATIVE_OID: Tag = 0xd;
 // SNMP Application Tags
@@ -51,6 +52,8 @@ pub mod r#bool;
 pub use r#bool::SnmpBool;
 pub mod r#int;
 pub use r#int::SnmpInt;
+pub mod enumerated;
+pub use enumerated::SnmpEnumerated;
 pub mod null;
 pub use null::SnmpNull;
 pub mod objectid;

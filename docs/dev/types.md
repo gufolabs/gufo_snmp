@@ -16,17 +16,17 @@ The currently supported types are:
 | OBJECT DESCRIPTOR | Universal   |     P/C |    7 | bytes                |                                |
 | EXTERNAL          | Universal   |       P |    8 | :material-close:     | [X.690][X-690] pp 8.18         |
 | REAL              | Universal   |       P |    9 | float                | [X.690][X-690] pp 8.5          |
-| ENUMERATED        | Universal   |       P |   10 | :material-close:     |                                |
-| RELATIVE OID      | Universal   |       P |   13 | str                  | [X.690][X-690] pp 8.20         |
+| ENUMERATED        | Universal   |       P |   10 | int                  | [X.690][X-690] pp 8.3         |
+| RELATIVE OID      | Universal   |       P |   13 | :material-close:     | [X.690][X-690] pp 8.20        |
 | SEQUENCE          | Universal   |       C |   16 | :material-check:[^2] | [X.690][X-690] pp 8.9          |
-| IpAddress         | Application |       P |    0 | str                  | [RFC-1442][RFC-1442] pp 7.1.5  |
-| Counter32         | Application |       P |    1 | int                  | [RFC-1442][RFC-1442] pp 7.1.6  |
-| Gauge32           | Application |       P |    2 | int                  | [RFC-1442][RFC-1442] pp 7.1.7  |
-| TimeTicks         | Application |       P |    3 | int                  | [RFC-1442][RFC-1442] pp 7.1.8  |
-| Opaque            | Application |       P |    4 | bytes                | [RFC-1442][RFC-1442] pp 7.1.9  |
-| NsapAddress       | Application |       P |    5 | :material-close:     | [RFC-1442][RFC-1442] pp 7.1.10 |
-| Counter64         | Application |       P |    6 | int                  | [RFC-1442][RFC-1442] pp 7.1.11 |
-| UInteger32        | Application |       P |    7 | int                  | [RFC-1442][RFC-1442] pp 7.1.12 |
+| IpAddress         | Application |       P |    0 | str                  | [RFC-1902][RFC-1902] pp 7.1.5  |
+| Counter32         | Application |       P |    1 | int                  | [RFC-1902][RFC-1902] pp 7.1.6  |
+| Gauge32           | Application |       P |    2 | int                  | [RFC-1902][RFC-1902] pp 7.1.7  |
+| TimeTicks         | Application |       P |    3 | int                  | [RFC-1902][RFC-1902] pp 7.1.8  |
+| Opaque            | Application |       P |    4 | bytes                | [RFC-1902][RFC-1902] pp 7.1.9  |
+| NsapAddress       | Application |       P |    5 | :material-close:     |                                |
+| Counter64         | Application |       P |    6 | int                  | [RFC-1902][RFC-1902] pp 7.1.10 |
+| UInteger32        | Application |       P |    7 | int                  | [RFC-1902][RFC-1902] pp 7.1.11 |
 | noSuchObject      | Context     |       P |    0 | :material-check:[^3] | [RFC-1905][RFC-1905] pp 3      |
 | noSuchInstance    | Context     |       P |    1 | :material-check:[^3] | [RFC-1905][RFC-1905] pp 3      |
 | endOfMibView      | Context     |       P |    2 | :material-check:[^2] | [RFC-1905][RFC-1905] pp 3      |
@@ -36,5 +36,5 @@ The currently supported types are:
 [^3]: Handled internally, raises NoSuchInstance or ignored.
 [X-690]: https://www.itu.int/rec/T-REC-X.690
 [BER]: https://en.wikipedia.org/wiki/X.690#BER_encoding
-[RFC-1442]: https://www.rfc-editor.org/rfc/rfc1442.html
+[RFC-1902]: https://www.rfc-editor.org/rfc/rfc1902.html
 [RFC-1905]: https://www.rfc-editor.org/rfc/rfc1905.html
