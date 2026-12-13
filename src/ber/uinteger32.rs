@@ -18,16 +18,19 @@ impl<'a> BerDecoder<'a> for SnmpUInteger32 {
 
     // Implement RFC
     fn decode(i: &'a [u8], h: &BerHeader) -> SnmpResult<Self> {
-        // u32 is 4 octets; longer content cannot be represented
-        if h.length > 4 {
+        let content = &i[..h.length.min(i.len())];
+        // Skip leading zero octets (non-minimal encoding). The value
+        // fits in u32 only if the significant part is at most 4
+        // octets, which also keeps the shifts below overflow.
+        let start = content.iter().take_while(|&&b| b == 0).count();
+        let rest = &content[start..];
+        if rest.len() > 4 {
             return Err(SnmpError::InvalidData);
         }
-        let v = i
-            .iter()
-            .take(h.length)
-            .map(|x| *x as u32)
-            .reduce(|acc, x| (acc << 8) | x)
-            .unwrap_or(0);
+        let mut v: u32 = 0;
+        for &b in rest {
+            v = (v << 8) | u32::from(b);
+        }
         Ok(SnmpUInteger32(v))
     }
 }

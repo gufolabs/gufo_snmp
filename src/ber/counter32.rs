@@ -18,16 +18,19 @@ impl<'a> BerDecoder<'a> for SnmpCounter32 {
 
     // Implement RFC
     fn decode(i: &'a [u8], h: &BerHeader) -> SnmpResult<Self> {
-        // u32 is 4 octets; longer content cannot be represented
-        if h.length > 4 {
+        let content = &i[..h.length.min(i.len())];
+        // Skip leading zero octets (non-minimal encoding). The value
+        // fits in u32 only if the significant part is at most 4
+        // octets, which also keeps the shifts below overflow.
+        let start = content.iter().take_while(|&&b| b == 0).count();
+        let rest = &content[start..];
+        if rest.len() > 4 {
             return Err(SnmpError::InvalidData);
         }
-        let v = i
-            .iter()
-            .take(h.length)
-            .map(|x| *x as u32)
-            .reduce(|acc, x| (acc << 8) | x)
-            .unwrap_or(0);
+        let mut v: u32 = 0;
+        for &b in rest {
+            v = (v << 8) | u32::from(b);
+        }
         Ok(SnmpCounter32(v))
     }
 }
@@ -68,6 +71,16 @@ mod tests {
     fn test_too_long() -> SnmpResult<()> {
         let data = [0x41, 5, 0xaa, 0, 0x89, 0x92, 0xdb];
         assert!(SnmpCounter32::from_ber(&data).is_err());
+        Ok(())
+    }
+
+    // Non-minimal (leading-zero) encoding of 5: still decodes to 5.
+    #[test]
+    fn test_leading_zero_padding() -> SnmpResult<()> {
+        let data: [u8; 7] = [0x41, 0x05, 0x00, 0x00, 0x00, 0x00, 0x05];
+        let (tail, c) = SnmpCounter32::from_ber(&data)?;
+        assert_eq!(tail.len(), 0);
+        assert_eq!(c.0, 5);
         Ok(())
     }
 }
