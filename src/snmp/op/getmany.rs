@@ -7,19 +7,23 @@
 
 use super::GetIter;
 use crate::ber::SnmpOid;
+use crate::buf::Arena;
 use crate::error::SnmpError;
 use crate::snmp::{get::SnmpGet, msg::SnmpPdu, value::SnmpValue};
 use pyo3::{exceptions::PyRuntimeError, prelude::*, pybacked::PyBackedStr, types::PyDict};
 
-// obj is list[str]
-pub(crate) fn from_py(obj: Vec<PyBackedStr>, request_id: i64) -> PyResult<SnmpPdu<'static>> {
-    Ok(SnmpPdu::GetRequest(SnmpGet {
-        request_id,
-        vars: obj
-            .into_iter()
-            .map(|x| SnmpOid::try_from(x.as_ref()))
-            .collect::<Result<Vec<SnmpOid>, SnmpError>>()?,
-    }))
+// obj is list[str]. OIDs are parsed directly into the
+// session arena, pre-sized to the input length.
+pub(crate) fn from_py<'a>(
+    obj: Vec<PyBackedStr>,
+    request_id: i64,
+    arena: &'a Arena,
+) -> PyResult<SnmpPdu<'a>> {
+    let mut vars = Vec::with_capacity_in(obj.len(), arena);
+    for x in obj {
+        vars.push(SnmpOid::try_from_in(x.as_ref(), arena)?);
+    }
+    Ok(SnmpPdu::GetRequest(SnmpGet { request_id, vars }))
 }
 pub(crate) fn to_py<'py>(
     pdu: &SnmpPdu,

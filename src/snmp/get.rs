@@ -6,7 +6,7 @@
 // ------------------------------------------------------------------------
 
 use crate::ber::{BerDecoder, BerEncoder, SnmpInt, SnmpNull, SnmpOid, SnmpSequence};
-use crate::buf::Buffer;
+use crate::buf::{Arena, Buffer};
 use crate::error::{SnmpError, SnmpResult};
 use nom::IResult;
 
@@ -14,13 +14,14 @@ const DOUBLE_ZEROES: [u8; 6] = [2u8, 1, 0, 2, 1, 0];
 
 pub struct SnmpGet<'a> {
     pub request_id: i64,
-    pub vars: Vec<SnmpOid<'a>>,
+    pub vars: Vec<SnmpOid<'a>, &'a Arena>,
 }
 
-impl<'a> TryFrom<&'a [u8]> for SnmpGet<'a> {
-    type Error = SnmpError;
-
-    fn try_from(value: &'a [u8]) -> Result<Self, Self::Error> {
+impl<'a> SnmpGet<'a> {
+    /// Parse a GET/GETNEXT request PDU. The varbind list is
+    /// allocated in the given arena; the result must not
+    /// outlive it.
+    pub fn try_from_in(value: &'a [u8], arena: &'a Arena) -> SnmpResult<Self> {
         // Request id
         let (tail, request_id) = SnmpInt::from_ber(value)?;
         // error status, must be 0
@@ -38,8 +39,10 @@ impl<'a> TryFrom<&'a [u8]> for SnmpGet<'a> {
         if !tail.is_empty() {
             return Err(SnmpError::TrailingData);
         }
+        // Pre-count the varbind TLVs for the exact capacity
+        let n = count_varbinds(vb.0)?;
         let mut v_tail = vb.0;
-        let mut vars = Vec::<SnmpOid>::new();
+        let mut vars: Vec<SnmpOid, &Arena> = Vec::with_capacity_in(n, arena);
         while !v_tail.is_empty() {
             let (rest, oid) = SnmpGet::parse_var(v_tail)?;
             vars.push(oid);
@@ -50,6 +53,19 @@ impl<'a> TryFrom<&'a [u8]> for SnmpGet<'a> {
             vars,
         })
     }
+}
+
+/// Count the TLVs in a varbinds sequence (tag + length only;
+/// the content is not touched). Used to pre-size the varbind
+/// list so it is allocated once at the exact capacity.
+pub(crate) fn count_varbinds(mut i: &[u8]) -> SnmpResult<usize> {
+    let mut n = 0;
+    while !i.is_empty() {
+        let (rest, hdr) = crate::ber::BerHeader::from_ber(i)?;
+        n += 1;
+        i = &rest[hdr.length..];
+    }
+    Ok(n)
 }
 
 impl BerEncoder for SnmpGet<'_> {

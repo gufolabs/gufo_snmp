@@ -33,12 +33,14 @@ impl<'a> SnmpPdu<'a> {
     pub fn try_from_in(value: &'a [u8], arena: &'a Arena) -> SnmpResult<Self> {
         let (_, opt) = SnmpOption::from_ber(value)?;
         Ok(match opt.tag {
-            PDU_GET_REQUEST => SnmpPdu::GetRequest(SnmpGet::try_from(opt.value)?),
-            PDU_GETNEXT_REQUEST => SnmpPdu::GetNextRequest(SnmpGet::try_from(opt.value)?),
+            PDU_GET_REQUEST => SnmpPdu::GetRequest(SnmpGet::try_from_in(opt.value, arena)?),
+            PDU_GETNEXT_REQUEST => SnmpPdu::GetNextRequest(SnmpGet::try_from_in(opt.value, arena)?),
             PDU_GET_RESPONSE => {
                 SnmpPdu::GetResponse(SnmpGetResponse::try_from_in(opt.value, arena)?)
             }
-            PDU_GET_BULK_REQUEST => SnmpPdu::GetBulkRequest(SnmpGetBulk::try_from(opt.value)?),
+            PDU_GET_BULK_REQUEST => {
+                SnmpPdu::GetBulkRequest(SnmpGetBulk::try_from_in(opt.value, arena)?)
+            }
             PDU_REPORT => SnmpPdu::Report(SnmpReport::try_from(opt.value)?),
             _ => return Err(SnmpError::UnknownPdu),
         })
@@ -107,9 +109,11 @@ mod tests {
     #[test]
     fn test_get_roundtrip() -> SnmpResult<()> {
         let arena = Arena::default();
+        let mut vars = Vec::with_capacity_in(1, &arena);
+        vars.push(SnmpOid::try_from_in("1.3.6.1.2.1.1", &arena)?);
         let req = SnmpGet {
             request_id: 1,
-            vars: vec![SnmpOid::try_from("1.3.6.1.2.1.1")?],
+            vars,
         };
         let mut buf = Buffer::default();
         SnmpPdu::GetRequest(req).push_ber(&mut buf)?;
@@ -128,12 +132,12 @@ mod tests {
     #[test]
     fn test_getnext_roundtrip() -> SnmpResult<()> {
         let arena = Arena::default();
+        let mut vars = Vec::with_capacity_in(2, &arena);
+        vars.push(SnmpOid::try_from_in("1.3.6.1", &arena)?);
+        vars.push(SnmpOid::try_from_in("1.3.6.1.6.3", &arena)?);
         let req = SnmpGet {
             request_id: 42,
-            vars: vec![
-                SnmpOid::try_from("1.3.6.1")?,
-                SnmpOid::try_from("1.3.6.1.6.3")?,
-            ],
+            vars,
         };
         let mut buf = Buffer::default();
         SnmpPdu::GetNextRequest(req).push_ber(&mut buf)?;
@@ -152,11 +156,13 @@ mod tests {
     #[test]
     fn test_getbulk_roundtrip() -> SnmpResult<()> {
         let arena = Arena::default();
+        let mut vars = Vec::with_capacity_in(1, &arena);
+        vars.push(SnmpOid::try_from_in("1.3.6.1.2", &arena)?);
         let req = SnmpGetBulk {
             request_id: 7,
             non_repeaters: 1,
             max_repetitions: 10,
-            vars: vec![SnmpOid::try_from("1.3.6.1.2")?],
+            vars,
         };
         let mut buf = Buffer::default();
         SnmpPdu::GetBulkRequest(req).push_ber(&mut buf)?;

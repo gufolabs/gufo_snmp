@@ -6,21 +6,24 @@
 // ------------------------------------------------------------------------
 
 use crate::ber::{BerDecoder, BerEncoder, SnmpInt, SnmpNull, SnmpOid, SnmpSequence};
-use crate::buf::Buffer;
+use crate::buf::{Arena, Buffer};
 use crate::error::{SnmpError, SnmpResult};
 use nom::IResult;
+
+use super::get::count_varbinds;
 
 pub struct SnmpGetBulk<'a> {
     pub(crate) request_id: i64,
     pub(crate) non_repeaters: i64,
     pub(crate) max_repetitions: i64,
-    pub(crate) vars: Vec<SnmpOid<'a>>,
+    pub(crate) vars: Vec<SnmpOid<'a>, &'a Arena>,
 }
 
-impl<'a> TryFrom<&'a [u8]> for SnmpGetBulk<'a> {
-    type Error = SnmpError;
-
-    fn try_from(value: &'a [u8]) -> Result<Self, Self::Error> {
+impl<'a> SnmpGetBulk<'a> {
+    /// Parse a GETBULK request PDU. The varbind list is
+    /// allocated in the given arena; the result must not
+    /// outlive it.
+    pub fn try_from_in(value: &'a [u8], arena: &'a Arena) -> SnmpResult<Self> {
         // Request id
         let (tail, request_id) = SnmpInt::from_ber(value)?;
         // non-repeaters
@@ -32,8 +35,10 @@ impl<'a> TryFrom<&'a [u8]> for SnmpGetBulk<'a> {
         if !tail.is_empty() {
             return Err(SnmpError::TrailingData);
         }
+        // Pre-count the varbind TLVs for the exact capacity
+        let n = count_varbinds(vb.0)?;
         let mut v_tail = vb.0;
-        let mut vars = Vec::<SnmpOid>::new();
+        let mut vars: Vec<SnmpOid, &Arena> = Vec::with_capacity_in(n, arena);
         while !v_tail.is_empty() {
             let (rest, oid) = SnmpGetBulk::parse_var(v_tail)?;
             vars.push(oid);

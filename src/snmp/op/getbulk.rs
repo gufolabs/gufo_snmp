@@ -6,7 +6,9 @@
 // ------------------------------------------------------------------------
 
 use super::GetIter;
+use super::getiter::NextReq;
 use crate::ber::SnmpOid;
+use crate::buf::Arena;
 use crate::error::SnmpError;
 use crate::snmp::getbulk::SnmpGetBulk;
 use crate::snmp::msg::SnmpPdu;
@@ -17,14 +19,21 @@ use pyo3::{
     types::{PyList, PyTuple},
 };
 
-// obj is (SnmpOid, max_repetitions)
-pub(crate) fn from_py(obj: (SnmpOid<'static>, i64), request_id: i64) -> PyResult<SnmpPdu<'static>> {
-    let (oid, max_repetitions) = obj;
+// obj is a NextReq snapshot (next OID + max_repetitions),
+// copied from the iterator without any allocation.
+pub(crate) fn from_py<'a>(
+    obj: NextReq,
+    request_id: i64,
+    arena: &'a Arena,
+) -> PyResult<SnmpPdu<'a>> {
+    let oid = SnmpOid::from_bytes_in(obj.oid(), arena)?;
+    let mut vars = Vec::with_capacity_in(1, arena);
+    vars.push(oid);
     Ok(SnmpPdu::GetBulkRequest(SnmpGetBulk {
         request_id,
         non_repeaters: 0,
-        max_repetitions,
-        vars: vec![oid],
+        max_repetitions: obj.max_repetitions(),
+        vars,
     }))
 }
 
@@ -54,11 +63,11 @@ pub(crate) fn to_py<'py>(
                             break;
                         }
                         // Append to list
-                        list.append(PyTuple::new(
-                            py,
-                            vec![var.oid.into_pyobject(py)?, var.value.into_pyobject(py)?],
-                        )?)
-                        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+                        let oid = var.oid.to_pystring(py)?;
+                        let value = var.value.into_pyobject(py)?;
+                        let tuple = PyTuple::new(py, [oid, value])?;
+                        list.append(tuple)
+                            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
                     }
                 }
             }

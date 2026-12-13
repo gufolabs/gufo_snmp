@@ -20,6 +20,7 @@ To see unreleased changes, please see the [CHANGELOG on the main branch guide](h
 
 * Bumped Rust to 1.100.1.
 * Bumped PyO3 to 0.30.
+* Hot-path scratch memory (request OIDs and response varbind lists) is allocated from a per-session arena allocator, eliminating per-allocation heap traffic and reducing allocator pressure.
 
 ### Removed
 

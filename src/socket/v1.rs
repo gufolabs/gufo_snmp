@@ -6,7 +6,7 @@
 // ------------------------------------------------------------------------
 
 use super::{
-    snmpsocket::{SnmpSocket, ToPy, recv_reply, send_and_recv, send_request, with_buf},
+    snmpsocket::{FromPy, SnmpSocket, ToPy, recv_reply, send_and_recv, send_request, with_buf},
     udp::{get_socket, recv_socket},
 };
 use crate::{
@@ -17,7 +17,6 @@ use crate::{
     snmp::{
         msg::SnmpV1Message,
         op::{GetIter, get, getbulk, getmany, getnext},
-        pdu::SnmpPdu,
     },
 };
 use pyo3::{prelude::*, pybacked::PyBackedStr};
@@ -97,22 +96,20 @@ impl SnmpV1ClientSocket {
     }
     // .get_next()
     fn get_next(&mut self, py: Python, iter: &mut GetIter) -> PyResult<Py<PyAny>> {
-        let oid = iter.get_next_oid();
         let request_id = self.get_request_id().get_next();
         send_and_recv(
             self,
             py,
             request_id,
-            oid,
+            iter.next_req(),
             Some(iter),
             getnext::from_py,
             getnext::to_py,
         )
     }
     fn send_get_next(&mut self, py: Python, iter: &GetIter) -> PyResult<()> {
-        let oid = iter.get_next_oid();
         let request_id = self.get_request_id().get_next();
-        send_request(self, py, request_id, oid, getnext::from_py)
+        send_request(self, py, request_id, iter.next_req(), getnext::from_py)
     }
     fn recv_get_next(&mut self, py: Python, iter: &mut GetIter) -> PyResult<Py<PyAny>> {
         recv_reply(self, py, Some(iter), getnext::to_py)
@@ -124,7 +121,7 @@ impl SnmpV1ClientSocket {
             self,
             py,
             request_id,
-            (iter.get_next_oid(), iter.get_max_repetitions()),
+            iter.next_req(),
             Some(iter),
             getbulk::from_py,
             getbulk::to_py,
@@ -133,13 +130,7 @@ impl SnmpV1ClientSocket {
     // Send GetBulk request according to iter
     fn send_get_bulk(&mut self, py: Python, iter: &GetIter) -> PyResult<()> {
         let request_id = self.get_request_id().get_next();
-        send_request(
-            self,
-            py,
-            request_id,
-            (iter.get_next_oid(), iter.get_max_repetitions()),
-            getbulk::from_py,
-        )
+        send_request(self, py, request_id, iter.next_req(), getbulk::from_py)
     }
     // Try to receive GETRESPONSE for GETBULK
     fn recv_get_bulk(&mut self, iter: &mut GetIter, py: Python) -> PyResult<Py<PyAny>> {
@@ -152,7 +143,10 @@ impl SnmpSocket for SnmpV1ClientSocket {
         &mut self.request_id
     }
 
-    fn _send_inner(&mut self, pdu: SnmpPdu) -> PyResult<()> {
+    fn _send_inner<T>(&mut self, request_id: i64, req: T, from_py: FromPy<T>) -> PyResult<()>
+    where
+        T: Send,
+    {
         let Self {
             io,
             buf,
@@ -160,7 +154,9 @@ impl SnmpSocket for SnmpV1ClientSocket {
             community,
             ..
         } = self;
-        with_buf(buf, arena, |buf, _arena| -> PyResult<()> {
+        with_buf(buf, arena, |buf, arena| -> PyResult<()> {
+            // Build the PDU on the session arena, then encode
+            let pdu = from_py(req, request_id, arena)?;
             let msg = SnmpV1Message {
                 community: community.as_ref(),
                 pdu,

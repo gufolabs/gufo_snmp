@@ -6,7 +6,9 @@
 // ------------------------------------------------------------------------
 
 use super::GetIter;
+use super::getiter::NextReq;
 use crate::ber::SnmpOid;
+use crate::buf::Arena;
 use crate::error::SnmpError;
 use crate::snmp::{get::SnmpGet, msg::SnmpPdu, value::SnmpValue};
 use pyo3::{
@@ -15,12 +17,17 @@ use pyo3::{
     types::PyTuple,
 };
 
-// obj is SnmpOid
-pub(crate) fn from_py(obj: SnmpOid<'static>, request_id: i64) -> PyResult<SnmpPdu<'static>> {
-    Ok(SnmpPdu::GetNextRequest(SnmpGet {
-        request_id,
-        vars: vec![obj],
-    }))
+// obj is a NextReq snapshot (next OID), copied from the
+// iterator without any allocation.
+pub(crate) fn from_py<'a>(
+    obj: NextReq,
+    request_id: i64,
+    arena: &'a Arena,
+) -> PyResult<SnmpPdu<'a>> {
+    let oid = SnmpOid::from_bytes_in(obj.oid(), arena)?;
+    let mut vars = Vec::with_capacity_in(1, arena);
+    vars.push(oid);
+    Ok(SnmpPdu::GetNextRequest(SnmpGet { request_id, vars }))
 }
 
 pub(crate) fn to_py<'py>(
@@ -48,12 +55,11 @@ pub(crate) fn to_py<'py>(
                         SnmpValue::EndOfMibView | SnmpValue::Null => {
                             Err(PyStopAsyncIteration::new_err("stop"))
                         }
-                        value => Ok(PyTuple::new(
-                            py,
-                            vec![var.oid.into_pyobject(py)?, value.into_pyobject(py)?],
-                        )?
-                        .as_any()
-                        .to_owned()),
+                        value => {
+                            let oid = var.oid.to_pystring(py)?;
+                            let value = value.into_pyobject(py)?;
+                            Ok(PyTuple::new(py, [oid, value])?.as_any().to_owned())
+                        }
                     }
                 }
                 // Multiple response, surely an error

@@ -8,17 +8,22 @@
 use super::GetIter;
 use crate::{
     ber::SnmpOid,
+    buf::Arena,
     error::SnmpError,
     snmp::{get::SnmpGet, msg::SnmpPdu, value::SnmpValue},
 };
 use pyo3::{IntoPyObject, prelude::*, pybacked::PyBackedStr, types::PyNone};
 
-// Obj is str
-pub(crate) fn from_py(obj: PyBackedStr, request_id: i64) -> PyResult<SnmpPdu<'static>> {
-    Ok(SnmpPdu::GetRequest(SnmpGet {
-        request_id,
-        vars: vec![SnmpOid::try_from(obj.as_ref())?],
-    }))
+// Obj is str. The request PDU borrows the session arena:
+// the OID is parsed directly into it (no intermediate Vec).
+pub(crate) fn from_py<'a>(
+    obj: PyBackedStr,
+    request_id: i64,
+    arena: &'a Arena,
+) -> PyResult<SnmpPdu<'a>> {
+    let mut vars = Vec::with_capacity_in(1, arena);
+    vars.push(SnmpOid::try_from_in(obj.as_ref(), arena)?);
+    Ok(SnmpPdu::GetRequest(SnmpGet { request_id, vars }))
 }
 
 pub(crate) fn to_py<'py>(

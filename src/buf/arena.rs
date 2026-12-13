@@ -172,6 +172,29 @@ impl Arena {
         let sp = std::ptr::slice_from_raw_parts(p, len);
         Ok(unsafe { &*sp })
     }
+    /// Allocate `cap` bytes for a writer callback and return
+    /// the region the writer actually used (0..=cap). Unlike
+    /// `alloc_fill`, the callback reports the used length, so
+    /// the returned slice is exactly as long as the content
+    /// (e.g. BER encoding with a variable length prefix).
+    pub fn alloc_write(
+        &self,
+        cap: usize,
+        write: impl FnOnce(&mut [u8]) -> SnmpResult<usize>,
+    ) -> SnmpResult<&[u8]> {
+        // SAFETY: same as in `alloc_fill`
+        let p = unsafe { self.alloc_at(cap, 1) }.map_err(|_| SnmpError::OutOfBuffer)?;
+        // SAFETY: [p, p + cap) is a fresh arena region no other
+        // live borrow points at; the writer reports the used
+        // length, and only [p, p + used) is exposed.
+        unsafe {
+            let s = slice::from_raw_parts_mut(p, cap);
+            let used = write(s)?;
+            debug_assert!(used <= cap);
+            let sp = std::ptr::slice_from_raw_parts(p, used);
+            Ok(&*sp)
+        }
+    }
     // Reserve `need` bytes aligned to `align` in the current
     // chunk, or append a new chunk when it does not fit.
     //
@@ -332,6 +355,28 @@ mod tests {
         let s2 = a.alloc_fill(2, |d| d.copy_from_slice(&[9, 8]))?;
         assert_eq!(s1, [1, 2, 3, 4]);
         assert_eq!(s2, [9, 8]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_alloc_write() -> SnmpResult<()> {
+        let a = Arena::default();
+        // The writer uses only part of the region
+        let s = a.alloc_write(64, |buf| {
+            buf[..4].copy_from_slice(&[1, 2, 3, 4]);
+            Ok(4)
+        })?;
+        assert_eq!(s, [1, 2, 3, 4]);
+        // Zero-length result is valid
+        let z = a.alloc_write(16, |_buf| Ok(0))?;
+        assert!(z.is_empty());
+        // The region accounting covers the full capacity
+        let used = a.len();
+        assert!(used >= 4 + 16);
+        // The next allocation does not overlap the previous
+        let n = a.alloc_fill(4, |d| d.copy_from_slice(&[7, 7, 7, 7]))?;
+        assert_eq!(n, [7, 7, 7, 7]);
+        assert_eq!(s, [1, 2, 3, 4]);
         Ok(())
     }
 
