@@ -5,11 +5,11 @@
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
-use super::GetIter;
 use crate::ber::SnmpOid;
 use crate::buf::Arena;
 use crate::error::SnmpError;
-use crate::snmp::{get::SnmpGet, msg::SnmpPdu, value::SnmpValue};
+use crate::snmp::iter::GetIter;
+use crate::snmp::{msg::SnmpPdu, pdu::get::SnmpGet, value::SnmpValue};
 use pyo3::{exceptions::PyRuntimeError, prelude::*, pybacked::PyBackedStr, types::PyDict};
 
 // obj is list[str]. OIDs are parsed directly into the

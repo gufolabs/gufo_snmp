@@ -1,7 +1,7 @@
 // ------------------------------------------------------------------------
 // Gufo SNMP: Module definition
 // ------------------------------------------------------------------------
-// Copyright (C) 2023-25, Gufo Labs
+// Copyright (C) 2023-26, Gufo Labs
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
@@ -28,7 +28,7 @@ fn gufo_snmp(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<socket::SnmpV1ClientSocket>()?;
     m.add_class::<socket::SnmpV2cClientSocket>()?;
     m.add_class::<socket::SnmpV3ClientSocket>()?;
-    m.add_class::<snmp::op::GetIter>()?;
+    m.add_class::<snmp::iter::GetIter>()?;
     m.add_function(wrap_pyfunction!(util::get_master_key, m)?)?;
     m.add_function(wrap_pyfunction!(util::get_localized_key, m)?)?;
     Ok(())

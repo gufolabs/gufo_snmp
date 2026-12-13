@@ -17,13 +17,10 @@
 //!   response PDU to a Python object (called under the GIL).
 //!
 //! No trait, no generics: the shared send/recv loops in
-//! `crate::socket::snmpsocket` take these as function pointers.
+//! `crate::socket::session` take these as function pointers.
 
 pub mod get;
 pub mod getbulk;
-pub mod getiter;
 pub mod getmany;
 pub mod getnext;
 pub mod refresh;
-
-pub use getiter::GetIter;

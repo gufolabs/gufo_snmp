@@ -5,13 +5,13 @@
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
-use super::GetIter;
-use super::getiter::NextReq;
 use crate::ber::SnmpOid;
 use crate::buf::Arena;
 use crate::error::SnmpError;
-use crate::snmp::getbulk::SnmpGetBulk;
+use crate::snmp::iter::GetIter;
+use crate::snmp::iter::NextReq;
 use crate::snmp::msg::SnmpPdu;
+use crate::snmp::pdu::getbulk::SnmpGetBulk;
 use crate::snmp::value::SnmpValue;
 use pyo3::{
     exceptions::{PyRuntimeError, PyStopAsyncIteration, PyValueError},

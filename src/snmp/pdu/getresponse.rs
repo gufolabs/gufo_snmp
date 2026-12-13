@@ -5,15 +5,18 @@
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
-use super::ERR_AUTHORIZATION_ERROR;
 use super::get::count_varbinds;
-use super::value::SnmpValue;
 use crate::ber::{
     BerDecoder, SnmpInt, SnmpOid, SnmpRelativeOid, SnmpSequence, TAG_OBJECT_ID, TAG_RELATIVE_OID,
     Tag,
 };
 use crate::buf::Arena;
 use crate::error::{SnmpError, SnmpResult};
+use crate::snmp::value::SnmpValue;
+
+// Error-status value that maps to an authentication
+// failure (RFC 3416, table 12).
+const ERR_AUTHORIZATION_ERROR: u8 = 16;
 
 #[allow(dead_code)]
 pub struct SnmpGetResponse<'a> {

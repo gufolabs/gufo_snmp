@@ -5,12 +5,12 @@
 // See LICENSE.md for details
 // ------------------------------------------------------------------------
 
-use super::GetIter;
+use crate::snmp::iter::GetIter;
 use crate::{
     ber::SnmpOid,
     buf::Arena,
     error::SnmpError,
-    snmp::{get::SnmpGet, msg::SnmpPdu, value::SnmpValue},
+    snmp::{msg::SnmpPdu, pdu::get::SnmpGet, value::SnmpValue},
 };
 use pyo3::{IntoPyObject, prelude::*, pybacked::PyBackedStr, types::PyNone};
 

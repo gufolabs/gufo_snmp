@@ -229,8 +229,8 @@ fn prepare_data(pdu: &ScopedPdu<'_>, buf: &mut Buffer, block: usize) -> SnmpResu
 mod tests {
     use super::*;
     use crate::ber::SnmpOid;
-    use crate::snmp::get::SnmpGet;
     use crate::snmp::pdu::SnmpPdu;
+    use crate::snmp::pdu::get::SnmpGet;
 
     const BOOTS: u32 = 42;
     const TIME: u32 = 1337;
