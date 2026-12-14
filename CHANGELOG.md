@@ -19,6 +19,7 @@ To see unreleased changes, please see the [CHANGELOG on the main branch guide](h
 
 ### Changed
 
+* Rewrote the dotted-decimal OID parser as a single-pass byte scan, replacing per-arc `str::split` + `parse` machinery: the request-encoding path no longer does per-arc allocations and generic validation, and now also rejects leading zeros and trailing dots.
 * Bumped Rust to 1.100.1.
 * The dotted form of an OID is now rendered with direct decimal digit emission instead of the `std::fmt` formatting machinery, roughly tripling the OID-to-string conversion speed in the `getnext`/`getbulk` response path. The renderer also validates sub-identifiers against the 2^32 - 1 bound and rejects truncated base-128 sequences.
 * Bumped PyO3 to 0.30.
