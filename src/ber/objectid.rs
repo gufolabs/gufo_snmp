@@ -236,22 +236,34 @@ impl DottedSink for VecSink<'_> {
     }
 }
 
-struct OidSubelementIterator<'a>(core::str::Split<'a, &'a str>);
-
-impl<'a> OidSubelementIterator<'a> {
-    pub fn new(oid: &'a str) -> Self {
-        Self(oid.split("."))
+/// Parse one dotted arc of `s` starting at `i`; returns
+/// (arc, end), where `end` is the index past the last digit.
+/// Empty arcs, non-digit characters and leading zeroes are
+/// rejected; the arc must fit into a `u32` (RFC 1442).
+fn parse_arc(s: &[u8], mut i: usize) -> SnmpResult<(u32, usize)> {
+    let n = s.len();
+    let start = i;
+    while i < n && s[i].is_ascii_digit() {
+        i += 1;
     }
-}
-
-impl Iterator for OidSubelementIterator<'_> {
-    type Item = Result<u32, SnmpError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0
-            .next()
-            .map(|part| part.parse::<u32>().map_err(|_| SnmpError::InvalidData))
+    if i == start {
+        // Empty arc
+        return Err(SnmpError::InvalidData);
     }
+    if i - start > 1 && s[start] == b'0' {
+        // Leading zero
+        return Err(SnmpError::InvalidData);
+    }
+    // More than 10 digits cannot fit a `u32`
+    if i - start > 10 {
+        return Err(SnmpError::InvalidData);
+    }
+    let mut v = 0u64;
+    for &c in &s[start..i] {
+        v = v * 10 + u64::from(c - b'0');
+    }
+    let v = u32::try_from(v).map_err(|_| SnmpError::InvalidData)?;
+    Ok((v, i))
 }
 
 impl TryFrom<&str> for SnmpOid<'_> {
@@ -270,31 +282,44 @@ impl TryFrom<&str> for SnmpOid<'_> {
 /// shorter than the dotted form, so a buffer of `value.len()`
 /// bytes is sufficient.
 pub(crate) fn encode_oid_into(value: &str, buf: &mut [u8]) -> SnmpResult<usize> {
-    // Subelements iterator
-    let mut iter = OidSubelementIterator::new(value);
-    // Get first two subelements
-    let first = iter.next().ok_or(SnmpError::InvalidData)??;
-    let second = iter.next().ok_or(SnmpError::InvalidData)??;
-    // X.690 8.19: the first sub-identifier is 0, 1 or 2 and the
-    // second is 0..=39; reject out-of-range arcs instead of
-    // clamping them to a silently wrong encoding
-    if first > 2 || second > 39 {
+    let s = value.as_bytes();
+    let n = s.len();
+    // A trailing dot leaves an empty final arc
+    if s.last() == Some(&b'.') {
         return Err(SnmpError::InvalidData);
     }
-    let first = first as u8;
-    let second = second as u8;
-    let mut pos = 0usize;
-    buf.get_mut(pos).ok_or(SnmpError::OutOfBuffer)?;
+    let mut i = 0usize;
+    // The first sub-identifier: 0, 1 or 2 (X.690 8.19); a dot
+    // must follow
+    let (first, end) = parse_arc(s, i)?;
+    if end >= n || s[end] != b'.' || first > 2 {
+        return Err(SnmpError::InvalidData);
+    }
+    i = end + 1;
+    // The second sub-identifier: 0..=39; a dot follows unless
+    // the OID has exactly two arcs
+    let (second, end) = parse_arc(s, i)?;
+    if second > 39 || (end < n && s[end] != b'.') {
+        return Err(SnmpError::InvalidData);
+    }
+    i = end + 1;
+    let mut out = 0usize;
+    buf.get_mut(out).ok_or(SnmpError::OutOfBuffer)?;
     // Combined first arc: 40 * first + second, at most 40 * 2 + 39
-    // = 119 thanks to the range check above
-    buf[pos] = (u32::from(first) * 40 + u32::from(second)) as u8;
-    pos += 1;
-    // Push other elements
-    for sr in iter {
-        pos = push_sub_id(buf, pos, sr?)?;
+    // = 119 thanks to the range checks above
+    buf[out] = (40u32 * first + second) as u8;
+    out += 1;
+    // The remaining sub-identifiers
+    while i < n {
+        let (arc, end) = parse_arc(s, i)?;
+        if end < n && s[end] != b'.' {
+            return Err(SnmpError::InvalidData);
+        }
+        out = push_sub_id(buf, out, arc)?;
+        i = end + 1;
     }
     // Done
-    Ok(pos)
+    Ok(out)
 }
 
 /// Append the base-128 encoding of `sub_id` at `pos`;
@@ -401,6 +426,30 @@ mod test {
         assert!(SnmpOid::try_from("1.40").is_err());
         assert!(SnmpOid::try_from("2.39").is_ok());
         assert!(SnmpOid::try_from("0.0").is_ok());
+    }
+
+    // Malformed dotted strings are rejected
+    #[test]
+    fn test_try_from_str_malformed() {
+        for s in [
+            "",
+            "1",
+            "1.",
+            "1.3.",
+            ".1.3",
+            "1..3",
+            "1.3.01",
+            "1.3.6g",
+            "1.3.g6",
+            "1.3.4294967296",
+            "1.3.12345678901",
+        ] {
+            assert!(SnmpOid::try_from(s).is_err(), "{s}");
+        }
+        // Valid forms
+        for s in ["1.3", "2.39", "1.3.6", "1.3.4294967295"] {
+            assert!(SnmpOid::try_from(s).is_ok(), "{s}");
+        }
     }
 
     #[test_case("1.3.6", "1.3", false; "1")]
