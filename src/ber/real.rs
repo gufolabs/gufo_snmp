@@ -43,17 +43,37 @@ impl<'a> BerDecoder<'a> for SnmpReal {
 
                 // 8.5.7.4 Bits 2 to 1 of the first contents octet
                 // shall encode the format of the exponent as follows:
-                // 00 => 1-octet, 01 => 2-octet, 10 => 4-octet, 11 => reserved
-                let ln = match f & 0x03 {
-                    0 => 2,
-                    1 => 3,
-                    2 => 5,
-                    _ => return Err(SnmpError::InvalidData),
+                // 00 => 1-octet, 01 => 2-octet, 10 => 3-octet,
+                // 11 => variable-length: the second contents octet
+                // gives the number of exponent octets
+                let (ln, exp_start) = match f & 0x03 {
+                    0 => (2, 1),
+                    1 => (3, 1),
+                    2 => (4, 1),
+                    _ => {
+                        let Some(&count) = content.get(1) else {
+                            return Err(SnmpError::InvalidData);
+                        };
+                        // A 64-bit exponent caps the length at 8 octets
+                        if count == 0 || count > 8 {
+                            return Err(SnmpError::InvalidData);
+                        }
+                        (2 + count as usize, 2)
+                    }
                 };
-                // The exponent is a two's-complement integer
-                let e = match content.get(1..ln).map(Self::parse_u32) {
-                    Some(e) => e as i32,
-                    None => return Err(SnmpError::InvalidData),
+                // The exponent is a two's-complement integer,
+                // sign-extended from the field width
+                let Some(exponent) = content.get(exp_start..ln) else {
+                    return Err(SnmpError::InvalidData);
+                };
+                let mut e: u64 = 0;
+                for &b in exponent {
+                    e = (e << 8) | u64::from(b);
+                }
+                let e: i64 = if exponent.len() < 8 && exponent[0] & 0x80 != 0 {
+                    (e as i64) - (1i64 << (8 * exponent.len()))
+                } else {
+                    e as i64
                 };
                 // Mantissa: an arbitrary-length unsigned integer,
                 // accumulated in f64 (values beyond 53 bits round)
@@ -76,19 +96,21 @@ impl<'a> BerDecoder<'a> for SnmpReal {
                     _ => unreachable!(),
                 }
                 // 8.5.7.2: Bits 6 to 5 of the first contents octets
-                // shall encode the value of the base B' as follows:
-                // Bits6to5 => Base
+                // shall encode the value of the base B as follows:
                 // 00 => base 2
-                // 01 => base 10
+                // 01 => base 8
                 // 10 => base 16
-                // 11 => Reserved for further editions of this Recommendation | International Standard.
+                // 11 => reserved
                 let base: f64 = match f & 0x30 {
                     0 => 2.0,
-                    0x10 => 10.0,
+                    0x10 => 8.0,
                     0x20 => 16.0,
                     _ => return Err(SnmpError::InvalidData),
                 };
-                v *= base.powi(e);
+                // The exponent is clamped to i32 for powi: beyond
+                // that range the result overflows to inf or 0 anyway.
+                let exp = e.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                v *= base.powi(exp);
                 // 8.5.7.1: Bit 7 of the first contents octets
                 // shall be 1 if S is –1 and 0 otherwise.
                 if f & 0x40 == 0x40 {
@@ -106,7 +128,7 @@ impl<'a> BerDecoder<'a> for SnmpReal {
                 // by bits 6 to 1 of the first contents octet as follows:
                 match f & 0x3f {
                     // ISO 6093 NR1/NR2/NR3: i.e. 456, 456.7, 4567e-1
-                    1 | 2 | 3 => {
+                    1..=3 => {
                         let s = from_utf8(&content[1..]).map_err(|_| SnmpError::InvalidData)?;
                         s.parse::<f64>().map_err(|_| SnmpError::InvalidData)?
                     }
@@ -119,16 +141,6 @@ impl<'a> BerDecoder<'a> for SnmpReal {
             0b01000011 => -0.0,
             _ => return Err(SnmpError::InvalidData),
         }))
-    }
-}
-
-impl SnmpReal {
-    fn parse_u32(i: &[u8]) -> u32 {
-        let mut v = 0u32;
-        for &n in i.iter() {
-            v = (v << 8) | (n as u32);
-        }
-        v
     }
 }
 
@@ -207,14 +219,14 @@ mod tests {
         let data = [
             // base 2,  F=0, 1-octet exp, +: 5 * 1 * 2^1  = 10
             vec![9u8, 3, 0x80, 0x01, 0x05],
-            // base 10, F=0, 1-octet exp, +: 5 * 1 * 10^1 = 50
+            // base 8,  F=0, 1-octet exp, +: 5 * 1 * 8^1  = 40
             vec![9u8, 3, 0x90, 0x01, 0x05],
             // base 16, F=1, 1-octet exp, -: -(3 * 2 * 16^2) = -1536
             vec![9u8, 3, 0xe4, 0x02, 0x03],
-            // base 2,  F=0, 4-octet exp, +: 5 * 1 * 2^2  = 20
-            vec![9u8, 6, 0x82, 0x00, 0x00, 0x00, 0x02, 0x05],
+            // base 2,  F=0, 3-octet exp, +: 5 * 1 * 2^1 = 10
+            vec![9u8, 5, 0x82, 0x00, 0x00, 0x01, 0x05],
         ];
-        let expected = [10.0, 50.0, -1536.0, 20.0];
+        let expected = [10.0, 40.0, -1536.0, 10.0];
         for i in 0..data.len() {
             let (tail, v) = SnmpReal::from_ber(&data[i])?;
             let diff = (v.0 - expected[i]).abs();
@@ -225,11 +237,41 @@ mod tests {
     }
 
     #[test]
-    fn test_binary_real_invalid_exponent_format() -> SnmpResult<()> {
-        // bits 2-1 = 11 is a reserved exponent format: must error
-        let data = [9u8, 3, 0x83, 0x01, 0x05];
+    fn test_binary_real_invalid_variable_exponent() -> SnmpResult<()> {
+        // Variable-length exponent format (bits 2-1 = 11) with a
+        // zero count octet: must error
+        let data = [9u8, 3, 0x83, 0x00, 0x05];
         let r = SnmpReal::from_ber(&data);
         assert!(r.is_err());
+        Ok(())
+    }
+
+    // The variable-length exponent format (bits 2-1 = 11):
+    // the second contents octet gives the exponent length.
+    #[test]
+    fn test_binary_real_variable_exponent() -> SnmpResult<()> {
+        // base 2, F=0, 1-octet exponent (count=1): 5 * 2^1 = 10
+        let data = [9u8, 4, 0x83, 0x01, 0x01, 0x05];
+        let (tail, v) = SnmpReal::from_ber(&data)?;
+        assert!((v.0 - 10.0).abs() < EPSILON);
+        assert_eq!(tail.len(), 0);
+        Ok(())
+    }
+
+    // The exponent is two's complement and must be sign-extended
+    // from the field width: 0xFF is -1, 0xFFFE is -2.
+    #[test]
+    fn test_binary_real_negative_exponent() -> SnmpResult<()> {
+        // base 2, F=0, 1-octet exp 0xFF = -1: 5 * 2^-1 = 2.5
+        let data = [9u8, 3, 0x80, 0xFF, 0x05];
+        let (tail, v) = SnmpReal::from_ber(&data)?;
+        assert!((v.0 - 2.5).abs() < EPSILON);
+        assert_eq!(tail.len(), 0);
+        // base 2, F=0, 2-octet exp 0xFFFE = -2: 5 * 2^-2 = 1.25
+        let data = [9u8, 4, 0x81, 0xFF, 0xFE, 0x05];
+        let (tail, v) = SnmpReal::from_ber(&data)?;
+        assert!((v.0 - 1.25).abs() < EPSILON);
+        assert_eq!(tail.len(), 0);
         Ok(())
     }
 
