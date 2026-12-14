@@ -118,19 +118,40 @@ impl TryFrom<&SnmpOid<'_>> for String {
     }
 }
 
-/// Emit the base-10 digits of `v` to `w`.
+/// Emit the base-10 digits of `v` to `w` using 4-digit chunks:
+/// one division per chunk instead of one per digit.
 #[inline]
 fn write_u32(mut v: u32, w: &mut impl DottedSink) -> std::fmt::Result {
-    if v < 10 {
-        return w.push(b'0' + v as u8);
-    }
-    // Worst case is 10 digits ("4294967295")
     let mut tmp = [0u8; 10];
     let mut i = tmp.len();
-    while v > 0 {
+    while v >= 10_000 {
+        i -= 4;
+        let chunk = v % 10_000;
+        tmp[i] = b'0' + (chunk / 1000) as u8;
+        tmp[i + 1] = b'0' + (chunk / 100 % 10) as u8;
+        tmp[i + 2] = b'0' + (chunk / 10 % 10) as u8;
+        tmp[i + 3] = b'0' + (chunk % 10) as u8;
+        v /= 10_000;
+    }
+    // The leading chunk is shorter and may have leading zeroes
+    if v >= 1_000 {
+        i -= 4;
+        tmp[i] = b'0' + (v / 1000) as u8;
+        tmp[i + 1] = b'0' + (v / 100 % 10) as u8;
+        tmp[i + 2] = b'0' + (v / 10 % 10) as u8;
+        tmp[i + 3] = b'0' + (v % 10) as u8;
+    } else if v >= 100 {
+        i -= 3;
+        tmp[i] = b'0' + (v / 100) as u8;
+        tmp[i + 1] = b'0' + (v / 10 % 10) as u8;
+        tmp[i + 2] = b'0' + (v % 10) as u8;
+    } else if v >= 10 {
+        i -= 2;
+        tmp[i] = b'0' + (v / 10) as u8;
+        tmp[i + 1] = b'0' + (v % 10) as u8;
+    } else {
         i -= 1;
-        tmp[i] = b'0' + (v % 10) as u8;
-        v /= 10;
+        tmp[i] = b'0' + v as u8;
     }
     w.push_all(&tmp[i..])
 }
@@ -529,6 +550,46 @@ mod test {
         let oid = SnmpOid::from(vec![43u8, 6, 0x8F, 0xFF, 0xFF, 0xFF, 0x7F]);
         let s = String::try_from(&oid)?;
         assert_eq!(s, "1.3.6.4294967295");
+        Ok(())
+    }
+
+    // write_u32 chunk boundaries: 1-4 digit leads and 4-digit
+    // chunks must render exactly as std::fmt does
+    #[test]
+    fn test_write_u32() -> SnmpResult<()> {
+        for v in [
+            0u32,
+            1,
+            9,
+            10,
+            99,
+            100,
+            999,
+            1000,
+            9999,
+            10_000,
+            12_345,
+            99_999,
+            100_000,
+            1_000_000,
+            9_999_999,
+            12_345_678,
+            99_999_999,
+            123_456_789,
+            u32::MAX,
+        ] {
+            let mut buf = [0u8; 16];
+            let pos = {
+                let mut w = ByteSink {
+                    buf: &mut buf,
+                    pos: 0,
+                };
+                write_u32(v, &mut w).map_err(|_| SnmpError::InvalidData)?;
+                w.pos
+            };
+            let s = core::str::from_utf8(&buf[..pos]).unwrap();
+            assert_eq!(s, v.to_string(), "value {v}");
+        }
         Ok(())
     }
 

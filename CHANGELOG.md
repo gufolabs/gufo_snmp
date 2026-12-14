@@ -19,6 +19,7 @@ To see unreleased changes, please see the [CHANGELOG on the main branch guide](h
 
 ### Changed
 
+* The decimal rendering of OID sub-identifiers now emits 4-digit chunks (division by 10000) instead of one division per digit, roughly halving the integer division count in the dotted-OID output path.
 * Rewrote the dotted-decimal OID parser as a single-pass byte scan, replacing per-arc `str::split` + `parse` machinery: the request-encoding path no longer does per-arc allocations and generic validation, and now also rejects leading zeros and trailing dots.
 * The HMAC inner/outer pads (RFC 2104) are now precomputed once at key setup and reused for every signed message, instead of being rebuilt on each sign (SNMPv3 auth path).
 * Bumped Rust to 1.100.1.
