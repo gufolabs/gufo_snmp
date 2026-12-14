@@ -15,6 +15,7 @@ To see unreleased changes, please see the [CHANGELOG on the main branch guide](h
 ### Added
 
 * Python 3.15 support.
+* Support for the ENUMERATED (tag 10) value type: the ordinal is returned as a Python `int`.
 
 ### Changed
 
