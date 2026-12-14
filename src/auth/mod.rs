@@ -9,6 +9,7 @@ mod digest;
 mod expand;
 
 pub use crate::error::{SnmpError, SnmpResult};
+use digest::MAX_BLOCK;
 pub use expand::{expand_blumenthal, expand_cisco};
 
 // Authentication algorithm
@@ -110,6 +111,10 @@ pub struct AuthKey {
     algo: AuthAlgo,
     key: [u8; 64],
     key_len: usize,
+    // Precomputed RFC 2104 HMAC pads; the localized key is
+    // fixed for the session, so the pads are built once
+    ipad: [u8; MAX_BLOCK],
+    opad: [u8; MAX_BLOCK],
 }
 
 impl AuthKey {
@@ -136,10 +141,13 @@ impl AuthKey {
                 loc[..ks].copy_from_slice(&key[..ks]);
             }
         }
+        let (ipad, opad) = digest::make_pads(&loc[..ks]);
         Ok(Self {
             algo,
             key: loc,
             key_len: ks,
+            ipad,
+            opad,
         })
     }
     // Authentication algorithm
@@ -162,7 +170,7 @@ impl AuthKey {
     }
     // Sign data in buffer
     pub fn sign(&self, data: &mut [u8], offset: usize) -> SnmpResult<()> {
-        self.algo.sign(&self.key[..self.key_len], data, offset)
+        self.algo.sign(&self.ipad, &self.opad, data, offset)
     }
 }
 
@@ -367,7 +375,8 @@ mod tests {
                 *b = (i % 251) as u8;
             }
             let offset = 58;
-            algo.sign(key, &mut data, offset).unwrap();
+            let (ipad, opad) = digest::make_pads(key);
+            algo.sign(&ipad, &opad, &mut data, offset).unwrap();
             assert_eq!(&data[offset..offset + ss], expected, "{algo:?}");
         }
     }

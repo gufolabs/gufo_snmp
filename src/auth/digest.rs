@@ -15,7 +15,24 @@ use sha2::{Sha224, Sha256, Sha384, Sha512};
 const IPAD_VALUE: u8 = 0x36;
 const OPAD_VALUE: u8 = 0x5c;
 const MEGABYTE: usize = 1_048_576;
-const MAX_BLOCK: usize = 128;
+pub(super) const MAX_BLOCK: usize = 128;
+
+// Build the precomputed HMAC pads (RFC 2104) for `key`:
+// the key bytes are XORed with 0x36/0x5c, the rest of the
+// block stays the constant. The localized key is fixed for
+// the session, so the pads are built once in `AuthKey::new`
+// and reused on every sign.
+pub(super) fn make_pads(key: &[u8]) -> ([u8; MAX_BLOCK], [u8; MAX_BLOCK]) {
+    let mut ipad = [IPAD_VALUE; MAX_BLOCK];
+    let mut opad = [OPAD_VALUE; MAX_BLOCK];
+    for (p, k) in ipad.iter_mut().zip(key) {
+        *p ^= *k;
+    }
+    for (p, k) in opad.iter_mut().zip(key) {
+        *p ^= *k;
+    }
+    (ipad, opad)
+}
 
 // Generic hash: data -> out, returns the digest length
 fn hash<D: Digest>(data: &[u8], out: &mut [u8]) -> usize {
@@ -52,21 +69,19 @@ fn localize<D: Digest>(key: &[u8], locality: &[u8], out: &mut [u8]) {
 }
 
 // Generic HMAC per RFC 2104, truncated to ss bytes and written at offset.
-// Valid for keys no longer than the block size, which holds for all the
+// Takes the precomputed pads built by `make_pads`; valid for keys
+// no longer than the block size, which holds for all the
 // algorithms used here.
-fn hmac<D>(key: &[u8], ss: usize, data: &mut [u8], offset: usize)
-where
+fn hmac<D>(
+    ipad: &[u8; MAX_BLOCK],
+    opad: &[u8; MAX_BLOCK],
+    ss: usize,
+    data: &mut [u8],
+    offset: usize,
+) where
     D: Digest + BlockSizeUser,
 {
     let block = D::block_size();
-    let mut ipad = [IPAD_VALUE; MAX_BLOCK];
-    let mut opad = [OPAD_VALUE; MAX_BLOCK];
-    for (p, k) in ipad.iter_mut().zip(key) {
-        *p ^= *k;
-    }
-    for (p, k) in opad.iter_mut().zip(key) {
-        *p ^= *k;
-    }
     let mut ctx = D::new();
     ctx.update(&ipad[..block]);
     ctx.update(&data[..]);
@@ -80,19 +95,25 @@ where
 
 impl AuthAlgo {
     // Sign data, writing the truncated MAC at offset
-    pub fn sign(&self, key: &[u8], data: &mut [u8], offset: usize) -> SnmpResult<()> {
+    pub fn sign(
+        &self,
+        ipad: &[u8; MAX_BLOCK],
+        opad: &[u8; MAX_BLOCK],
+        data: &mut [u8],
+        offset: usize,
+    ) -> SnmpResult<()> {
         let ss = self.sig_size();
         let end = offset.checked_add(ss).ok_or(SnmpError::OutOfBuffer)?;
         if data.len() < end {
             return Err(SnmpError::OutOfBuffer);
         }
         match self {
-            AuthAlgo::Md5 => hmac::<Md5>(key, ss, data, offset),
-            AuthAlgo::Sha1 => hmac::<Sha1>(key, ss, data, offset),
-            AuthAlgo::Sha224 => hmac::<Sha224>(key, ss, data, offset),
-            AuthAlgo::Sha256 => hmac::<Sha256>(key, ss, data, offset),
-            AuthAlgo::Sha384 => hmac::<Sha384>(key, ss, data, offset),
-            AuthAlgo::Sha512 => hmac::<Sha512>(key, ss, data, offset),
+            AuthAlgo::Md5 => hmac::<Md5>(ipad, opad, ss, data, offset),
+            AuthAlgo::Sha1 => hmac::<Sha1>(ipad, opad, ss, data, offset),
+            AuthAlgo::Sha224 => hmac::<Sha224>(ipad, opad, ss, data, offset),
+            AuthAlgo::Sha256 => hmac::<Sha256>(ipad, opad, ss, data, offset),
+            AuthAlgo::Sha384 => hmac::<Sha384>(ipad, opad, ss, data, offset),
+            AuthAlgo::Sha512 => hmac::<Sha512>(ipad, opad, ss, data, offset),
         }
         Ok(())
     }
