@@ -27,6 +27,10 @@ To see unreleased changes, please see the [CHANGELOG on the main branch guide](h
 * Bumped PyO3 to 0.30.
 * Hot-path scratch memory (request OIDs and response varbind lists) is allocated from a per-session arena allocator, eliminating per-allocation heap traffic and reducing allocator pressure.
 
+### Changed
+
+* Rewrote the negative INTEGER encoder: the multi-step complement arithmetic is replaced by a direct two's-complement byte emission, which also fixes a debug-panic when encoding `i64::MIN` (negation overflow in the old code).
+
 ### Fixed
 
 * Fixed silent corruption when encoding OIDs with an out-of-range first arc: a first arc above 2 or a second arc above 39 was clamped to a silently wrong encoding (e.g. `9.0` was encoded as `6.0`). Per X.690 8.19 the first sub-identifier is 0-2 and the second 0-39; such OIDs are now rejected with an error.
