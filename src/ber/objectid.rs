@@ -273,16 +273,21 @@ pub(crate) fn encode_oid_into(value: &str, buf: &mut [u8]) -> SnmpResult<usize> 
     // Subelements iterator
     let mut iter = OidSubelementIterator::new(value);
     // Get first two subelements
-    let first = iter.next().ok_or(SnmpError::InvalidData)??.min(6) as u8;
-    let second = iter.next().ok_or(SnmpError::InvalidData)??.min(39) as u8;
+    let first = iter.next().ok_or(SnmpError::InvalidData)??;
+    let second = iter.next().ok_or(SnmpError::InvalidData)??;
+    // X.690 8.19: the first sub-identifier is 0, 1 or 2 and the
+    // second is 0..=39; reject out-of-range arcs instead of
+    // clamping them to a silently wrong encoding
+    if first > 2 || second > 39 {
+        return Err(SnmpError::InvalidData);
+    }
+    let first = first as u8;
+    let second = second as u8;
     let mut pos = 0usize;
     buf.get_mut(pos).ok_or(SnmpError::OutOfBuffer)?;
-    // Combined first arc: 40 * first + second. Computed in u32
-    // and range-checked: (6, 39) = 279 does not fit a byte
-    // and would overflow u8 arithmetic (panic in debug, silent
-    // corruption in release).
-    let combined = u32::from(first) * 40 + u32::from(second);
-    buf[pos] = combined.try_into().map_err(|_| SnmpError::InvalidData)?;
+    // Combined first arc: 40 * first + second, at most 40 * 2 + 39
+    // = 119 thanks to the range check above
+    buf[pos] = (u32::from(first) * 40 + u32::from(second)) as u8;
     pos += 1;
     // Push other elements
     for sr in iter {
@@ -380,19 +385,22 @@ mod test {
     #[test_case("1.3.6.999.3", vec![43, 6, 135, 103, 3]; "1")]
     #[test_case("1.3.6.1.2.1.1.5.0", vec![43, 6, 1, 2, 1, 1, 5, 0]; "2")]
     #[test_case("2.39", vec![119]; "combined arc high but fits")]
-    #[test_case("6.15", vec![255]; "combined arc at byte max")]
     fn test_try_from_str(data: &str, expected: Vec<u8>) -> SnmpResult<()> {
         let oid = SnmpOid::try_from(data)?;
         assert_eq!(oid.0, expected);
         Ok(())
     }
 
-    // The combined first arc overflows a byte for
-    // (first, second) above (6, 15); must error, not panic
+    // The first arc must be 0..=2 and the second 0..=39
+    // (X.690 8.19); out-of-range arcs are rejected, not clamped
     #[test]
-    fn test_try_from_str_overflow() {
-        assert!(SnmpOid::try_from("6.16").is_err());
-        assert!(SnmpOid::try_from("6.20").is_err());
+    fn test_try_from_str_arc_range() {
+        assert!(SnmpOid::try_from("3.0").is_err());
+        assert!(SnmpOid::try_from("9.0").is_err());
+        assert!(SnmpOid::try_from("7.1").is_err());
+        assert!(SnmpOid::try_from("1.40").is_err());
+        assert!(SnmpOid::try_from("2.39").is_ok());
+        assert!(SnmpOid::try_from("0.0").is_ok());
     }
 
     #[test_case("1.3.6", "1.3", false; "1")]

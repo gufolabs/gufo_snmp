@@ -26,6 +26,7 @@ To see unreleased changes, please see the [CHANGELOG on the main branch guide](h
 
 ### Fixed
 
+* Fixed silent corruption when encoding OIDs with an out-of-range first arc: a first arc above 2 or a second arc above 39 was clamped to a silently wrong encoding (e.g. `9.0` was encoded as `6.0`). Per X.690 8.19 the first sub-identifier is 0-2 and the second 0-39; such OIDs are now rejected with an error.
 * Fixed parsing of REAL values in SNMP responses: the decoder was passed the full TLV instead of the content octets, so any non-empty REAL value failed to decode.
 * Fixed the binary REAL decoder: a scaling factor of 0 (multiplier 1) was wrongly rejected, and exponents were read with the wrong offset.
 * Fixed the binary REAL exponent handling: exponent-format field `10` read a 4-octet exponent instead of 3, the variable-length format (`11`, octet count in the second contents octet) was rejected, and the two's-complement exponent was not sign-extended from the field width, so fractional REALs (negative exponents) decoded to wildly wrong values. Also restored base field `01` to base 8 per X.690 8.5.7.2.
