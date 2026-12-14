@@ -26,7 +26,9 @@ To see unreleased changes, please see the [CHANGELOG on the main branch guide](h
 ### Fixed
 
 * Fixed parsing of REAL values in SNMP responses: the decoder was passed the full TLV instead of the content octets, so any non-empty REAL value failed to decode.
-* Fixed the binary REAL decoder: base `01` was decoded as 8 instead of 10, a scaling factor of 0 (multiplier 1) was wrongly rejected, and 4-octet exponents were read with the wrong offset.
+* Fixed the binary REAL decoder: a scaling factor of 0 (multiplier 1) was wrongly rejected, and exponents were read with the wrong offset.
+* Fixed the binary REAL exponent handling: exponent-format field `10` read a 4-octet exponent instead of 3, the variable-length format (`11`, octet count in the second contents octet) was rejected, and the two's-complement exponent was not sign-extended from the field width, so fractional REALs (negative exponents) decoded to wildly wrong values. Also restored base field `01` to base 8 per X.690 8.5.7.2.
+* Fixed the REAL decoder contents bounding: the decimal field and the binary mantissa were read past the TLV contents octets into the following varbinds, failing the whole response (decimal) or producing a wrong value and a debug-build panic (binary). The mantissa is now accepted at any length, and NR1 decimal integers beyond 32-bit range are decoded with `f64` rounding.
 * Hardened BER parsing against malformed input: truncated long-form tags, truncated long-form lengths, indefinite-length encodings, empty varbind sequences, and truncated binary REAL encodings now return a clean error instead of panicking.
 * Fixed a potential integer overflow when encoding OIDs whose combined first arc exceeds 255 (e.g. `6.16`); such values now raise an error instead of panicking (debug) or producing a corrupted encoding (release).
 * Fixed the BIT STRING decoder: a 10-octet value triggered a usize underflow, an unused-bits octet of 64 or more triggered a shift overflow (both panics), and the decoder read past the value's content into following varbinds. All three now return a clean error or the correct value.
