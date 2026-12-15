@@ -71,33 +71,18 @@ impl BerEncoder for SnmpInt {
             }
             Ordering::Less => {
                 let start = buf.len();
-                let mut left = -self.0;
-                // Calculate used octets
-                let mut ln = 0;
-                while left > 0 {
-                    ln += 1;
-                    left >>= 8;
-                }
-                // Calculate complement
-                let d = 1 << (ln * 8 - 1);
-                left = -self.0;
-                let comp = if d < left { d << 8 } else { d };
-                // Write octets
-                if comp == left {
-                    for _ in 0..ln - 1 {
-                        buf.push_u8(0)?;
+                // Two's-complement bytes, low to high, until the
+                // value equals the sign extension of the byte
+                // just pushed (that byte's MSB is set, so the
+                // content is minimal)
+                let mut v = self.0 as u64;
+                loop {
+                    let b = v & 0xff;
+                    buf.push_u8(b as u8)?;
+                    if v == (b as i8 as i64) as u64 {
+                        break;
                     }
-                    buf.push_u8(0x80)?;
-                } else {
-                    left = comp - left;
-                    loop {
-                        if left < 0xff {
-                            buf.push_u8(0x80 | (left as u8))?;
-                            break;
-                        }
-                        buf.push_u8((left & 0xff) as u8)?;
-                        left >>= 8;
-                    }
+                    v = (v as i64 >> 8) as u64;
                 }
                 // Write tag and length
                 buf.push_tag_len(TAG_INT, buf.len() - start)
@@ -195,16 +180,37 @@ mod tests {
     #[test]
     fn test_encode() -> SnmpResult<()> {
         let mut buf = Buffer::default();
-        let data = [0i64, 1, 127, 128, 256, -128, -129, -65535];
+        let data = [
+            0i64,
+            1,
+            127,
+            128,
+            256,
+            -128,
+            -129,
+            -65535,
+            -1,
+            -256,
+            -16777216,
+            -32767,   // Corrupted band: (127 * 2^16, 128 * 2^16)
+            -8388607, // Corrupted band: (127 * 2^24, 128 * 2^24)
+            i64::MIN,
+        ];
         let expected = [
-            vec![2u8, 1, 0],        // 0
-            vec![2, 1, 1],          // 1
-            vec![2, 1, 0x7f],       // 127
-            vec![2, 2, 0, 0x80],    // 128
-            vec![2, 2, 1, 0],       // 256
-            vec![2, 1, 0x80],       // -128
-            vec![2, 2, 0xff, 0x7f], // -129
-            vec![2, 3, 0xff, 0, 1], // -65535
+            vec![2u8, 1, 0],                       // 0
+            vec![2, 1, 1],                         // 1
+            vec![2, 1, 0x7f],                      // 127
+            vec![2, 2, 0, 0x80],                   // 128
+            vec![2, 2, 1, 0],                      // 256
+            vec![2, 1, 0x80],                      // -128
+            vec![2, 2, 0xff, 0x7f],                // -129
+            vec![2, 3, 0xff, 0, 1],                // -65535
+            vec![2, 1, 0xff],                      // -1
+            vec![2, 2, 0xff, 0],                   // -256
+            vec![2, 4, 0xff, 0, 0, 0],             // -16777216
+            vec![2, 2, 0x80, 0x01],                // -32767
+            vec![2, 3, 0x80, 0, 0x01],             // -8388607
+            vec![2, 8, 0x80, 0, 0, 0, 0, 0, 0, 0], // i64::MIN
         ];
         for i in 0..data.len() {
             let si: SnmpInt = data[i].into();
