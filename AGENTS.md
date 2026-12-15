@@ -1,165 +1,84 @@
 # Agent Notes -- gufo_snmp
 
-## Project identity
-- Name: gufo_snmp (PyPI package)
-- Version: 0.12.0
-- License: BSD-3-Clause
-- Part of Gufo Stack — the collaborative effort led by Gufo Labs to extract reusable tech from NOC into separate packages.
+## Identity
+
+- PyPI package, BSD-3-Clause, part of Gufo Stack (gufolabs).
 - GitHub: https://github.com/gufolabs/gufo_snmp/
+- Docs: https://docs.gufolabs.com/gufo_snmp/ (MkDocs Material)
 
-## What it does
-Accelerated Python SNMP client library supporting async and sync modes. Rust core for BER parsing and socket I/O, exposed via PyO3 bindings as a native .so module (`gufo.snmp._fast`).
+## What it is
 
-Supports SNMP v1, v2c, v3 (USM with HMAC-MD5/SHA-1/SHA-2-224/256/384/512 auth and DES/AES-128/192/256 privacy; 192/256 via Blumenthal or Cisco/Reeder key expansion). Query rate limiting. Zero-copy BER parsing. 100% Python typing support. CLI tool (`gufo-snmp`).
+Accelerated Python SNMP client: async and sync `SnmpSession` over a Rust core that does BER parsing and socket I/O (PyO3, native `gufo.snmp._fast` module).
 
-## Architecture overview
-The project is a bilingual Rust+Python library:
+- SNMP v1/v2c/v3; USM with MD5, SHA-1, SHA-224/256/384/512 auth and DES, AES-128/192/256 privacy; Blumenthal and Cisco/Reeder key expansion.
+- Zero-copy BER parsing, built-in rate limiting, full Python typing, `gufo-snmp` CLI.
+
+## File map
 
 ```
-src/  (Rust core, compiles to the native gufo.snmp._fast module)
-  auth/          -- SNMPv3 USM auth: digest, noauth, blumenthal, cisco (key expansion)
-  snmp/          -- PDU, get, getbulk, getmany, report, getresponse, value
-    op/          -- Operation traits/impls: get, getbulk, getiter, getnext, getmany, refresh
-    msg/         -- Message formats: v1, v2c, v3 (usm, scoped, data)
-  ber/           -- X.690 BER encoder/decoder (minimalist SNMP subset)
-  socket/        -- v1/v2c/v3 client sockets + SnmpSocket (Rust)
-  privacy/       -- Encryption: des, aes (cfb-mode), nopriv
-  buf/           -- Buffer primitives + pool
-  lib.rs / util.rs / reqid.rs    -- crate entry, utilities, request IDs
-src/gufo/snmp/   (Python API)
-  __init__.py    -- Re-exports User, key types, SnmpVersion, errors, ValueType
-  aio/           -- Async  SnmpSession + GetNextIter / GetBulkIter
-  sync/          -- Sync  SnmpSession + getnext.py / getbulk.py iterators
-  user.py        -- User + key types (Md5/Sha1/Sha*/Aes*/Des, KeyExpansion)
-  policer.py     -- Rate limiter: BasePolicer, RPSPolicer
-  utils.py, cli.py, snmpd.py, protocol.py, typing.py, version.py
-tests/           -- async, sync, cli, user, policer, fast, project, docs, ci, utils
+src/               Rust core -> gufo.snmp._fast
+  ber/             X.690 subset: one file per type + header.rs
+  snmp/
+    pdu/           PDU structures + tag constants (mod.rs)
+    op/            get, getbulk, getiter, getnext, getmany, refresh
+    msg/           v1, v2c, v3 (usm, scoped, data)
+    iter.rs, value.rs, mod.rs
+  socket/          udp.rs, v1.rs, v2c.rs, v3.rs, session.rs
+  auth/            USM digests + key expansion (digest, blumenthal, cisco)
+  privacy/         des, aes (cfb-mode)
+  buf/             buffer, arena, pool
+src/gufo/snmp/     Python API
+  aio/client.py    async SnmpSession (hot path)
+  sync/client.py   sync SnmpSession
+  user.py, policer.py, cli.py, snmpd.py, utils.py
+tests/             pytest suite (snmp_async, snmp_sync, cli, user, policer, fast, docs, ci)
 ```
-
-## Key file locations
-| Concern | File |
-| --- | --- |
-| Async SnmpSession | `src/gufo/snmp/aio/client.py` |
-| Sync SnmpSession | `src/gufo/snmp/sync/client.py` |
-| Rust SNMP ops (get, getbulk) | `src/snmp/op/get.rs`, `src/snmp/op/getbulk.rs` |
-| BER types | `src/ber/*.rs` (mod, objectid, sequence, int, etc.) |
-| Socket impls | `src/socket/v1.rs`, `v2c.rs`, `v3.rs` |
-| CLI tool | `src/gufo/snmp/cli.py` |
-| Python types (User/Keys) | `src/gufo/snmp/user.py` |
-| Config/lints | `Cargo.toml`, `pyproject.toml` |
-
-## Cargo.toml specifics
-- Edition: 2024
-- Dependency: `pyo3 0.30` with `extension-module` feature
-- Encryption deps: aes, cbc, cfb-mode, cipher, des, digest, md-5, sha1
-- BER parsing: nom (parser combinator library)
-- Release profile: LTO=full fat, strip=debuginfo
-- Benches: iai_decode, iai_encode, iai_buf, iai_auth
-
-## pyproject.toml specifics
-- Python: >=3.9 (supports 3.9 through 3.14)
-- Build deps: setuptools>=61.2, wheel, setuptools-rust>=1.9
-- Lints: ruff (line_length=79, py39 target), mypy strict mode
-- Test deps: pytest 8.4.2, pytest-cov 7, pytest-benchmark
-- Docs mkdocs material + mkdocstrings[python]
-
-## Async architecture (core hot paths)
-Both sync and async SnmpSession share identical `__init__` logic. The key difference is I/O:
-
-**Async** (`aio/client.py`):
-- `_send()` — calls sender() in-place (hot path), falls back to loop.add_writer on BlockingIOError
-- `_recv()` — event-loop reader polling, wait_for timeout
-- `refresh()` — SNMPv3 engine discovery/refresh over async I/O
-- Iterators `GetNextIter` / `GetBulkIter` await per-item
-
-**Sync** (`sync/client.py`):
-- Direct call to `self._sock.get(oid)` with `BlockingIOError` -> `TimeoutError` mapping
-- `timeout` as nanoseconds passed to Rust socket (vs float seconds in async)
-- Same structure but synchronous throughout
 
 ## API design
-- Single entry point: `SnmpSession` class, dual import paths (`gufo.snmp` and `gufo.snmp.sync`)
-- Identical constructor signatures for both async/sync variants
-- Auto-version detection when `user` is None -> v2c; `user` set -> v3
-- SNMPv3 deferred auth: engine_id discovery first session, then key localization via `set_keys()`
-- Rate limiting built-in: `limit_rps` or manual `policer=` parameter
-- Bulk fetch: `fetch()` delegates to `getbulk()` (SNMPv2+) or `getnext()` (v1)
 
-## SNMPv3 specifics
-- Auth algorithms: HMAC-MD5-96, HMAC-SHA-96 only (SHA2 family is future work)
-- Privacy: DES, AES128 (AES256 is future work)
-- Auth engines: `md-5` crate, `sha1` crate
-- Private engines: `des`, `aes`+`cbc` for DES; `aes128` + `cfb-mode` for AES
-- Engine ID discovery via REPORT message (automatic on first connection without engine_id)
+- Same constructor signature for both variants; `user=None` -> v2c, `user` set -> v3. `fetch()` -> `getbulk()` (v2c+) or `getnext()` (v1).
+- Rate limiting: `limit_rps=` or a manual `policer=`.
+- SNMPv3 deferred auth: when `engine_id` is not given, the first data call sends a REPORT to discover the engine (two packets total), then localizes keys. Handled by the `_deferred_user` pattern in both clients.
 
-## Testing approach
-- pytest with coverage and benchmarking (`--benchmark-min-rounds=50`)
-- SNMP daemon wrapper (`snmpd.Snmpd`) spins up local agent for integration tests
-- Tests cover: async API, sync API, CLI, user/key types, rate limiter, native Rust FFI, docs, CI
+## Gotchas
 
-## Build process (how to build)
-```bash
-pip install -e ".[build]"
-# The Rust code is compiled via setuptools-rust automatically.
-# For release builds: tools/build/build-many.sh or build-linux.sh
-```
+- Async and sync sessions are separate packages with identical signatures — do not mix imports (`gufo.snmp.aio` vs `gufo.snmp.sync`).
+- Timeout units differ: sync passes nanoseconds to the Rust socket; async uses float seconds.
+- PDU tag constants live in `src/snmp/pdu/mod.rs`; SET_REQUEST and TRAP are not implemented (commented out).
 
-## Dev tooling — run-dev CLI
+## Dev environment
 
-All lint and test commands **must** run inside the devcontainer:
+Everything runs through the devcontainer wrapper — direct `pip`, `pytest`, `ruff`, `mypy` calls outside it will fail (no venv, wrong Python):
 
 ```bash
+# Format after the edits — write only minimal formatting sufficient for syntactic correctness, the formatters fix the rest.
+./scripts/run-dev ruff format src/ tests/
+./scripts/run-dev cargo fmt
+
+# Then the gates, all must pass before every commit.
 ./scripts/run-dev ruff check src/ tests/
 ./scripts/run-dev ruff format --check src/ tests/
 ./scripts/run-dev mypy src/
 ./scripts/run-dev pytest -v
 ./scripts/run-dev pytest --cov --cov-branch --cov-report=xml
-```
-
-Rust code must be checked, linted, and formatted **before every commit**
-(same rules, also via `run-dev`):
-
-```bash
 ./scripts/run-dev cargo check
 ./scripts/run-dev cargo clippy --all-targets -- -D warnings
 ./scripts/run-dev cargo fmt --check
 ```
 
-Direct `pip install`, `pytest`, `ruff`, or `mypy` calls outside the container
-**will fail** (missing dependencies, wrong Python version, no venv). Always
-use `run-dev` as the wrapper.
+- Build: `pip install -e ".[build]"`; release builds via `tools/build/build-many.sh` / `build-linux.sh`.
+- On macOS `cargo test --lib` cannot link Python (pyo3 `extension-module`); the test binary must not use pyo3 GIL functions.
 
-## Future items (from README roadmap)
-- SHA2 family of hashes
-- AES256 encryption
-- SNMP Trap and Inform collector
-- Integration with NOC's Compiled MIB infrastructure
+## Conventions
 
-## CI/CD
-- GitHub Actions workflows in `.github/workflows/`:
-  - `tests.yml` — tests on push/PR
-  - `package.yml` — PyPI package builds
-  - `security.yml` / `codeql.yml` — security scanning
-- Codecov integration for coverage
+- Python style: double quotes, Google-style docstrings, mypy strict + ruff type lints (exact settings live in `pyproject.toml`).
+- Every Python/Rust file starts with a banner header: `Gufo SNMP: <what>` + `Copyright (C) 2023-<yy>, Gufo Labs` (e.g. `2023-26`). When touching a file, the end year in its banner must be the last two digits of the current year.
+- Commits: single-line imperative title (<=100 chars); prefix with the subsystem when the change concerns one (`int: ...`, `oid: ...`, `auth: ...`). No body — the PR description is written separately.
+- CHANGELOG: one `### Changed` section per version; performance and non-functional changes go there, not under a separate heading.
+- Markdown: never hard-wrap paragraphs or list items — each paragraph and each list item is a single line; only code blocks and tables use explicit line breaks.
 
-## Documentation
-- MkDocs Material, at https://docs.gufolabs.com/gufo_snmp/
-- Man pages: `docs/man/gufo-snmp.md`
-- Dev types doc: `docs/dev/types.md`
+## CI
 
-## Conventions and rules
-- Line length: 79 (ruff config)
-- Python target: 3.9+
-- Google-style docstrings (ruff lints pydocstyle.google)
-- Both mypy strict mode and ruff type linting enabled
-- Double-quote string convention (ruff flake8-quotes.docstring-quotes = "double")
-- Rust code: `cargo check` and `cargo clippy` must be clean and `cargo fmt --check` must pass before committing (run via `./scripts/run-dev`)
-- Every Python/Rust file starts with a banner header: `Gufo SNMP: <what>` + `Copyright (C) 2023-26, Gufo Labs`.
-- **Copyright year:** When modifying a module, update the copyright year in its header (e.g., `# Copyright (C) 2023-26, Gufo Labs`) to the current year, if it has not already been updated for this year.
-- Rust edition: 2024
-
-## Things to watch for (potential issues)
-1. **Dual SnmpSession classes** — async and sync variants use identical constructor signatures but different I/O; they live in separate packages. Be careful not to mix imports.
-2. **SNMPv3 deferred authentication** — if engine_id is None on init, a REPORT request runs automatically before first data operation. This means the first call to `get()`/`get_many()` etc. sends TWO packets (one for discovery, one for actual data). The `self._deferred_user` pattern handles this.
-3. **Sync timeout** uses nanoseconds (`timeout_ns`) on Rust side while async uses float seconds — ensure consistency when modifying timeout logic.
-4. **PDU tag constants in `src/snmp/mod.rs`** are plain const u8; SET_REQUEST, TRAP, and other PDU types are commented out (not implemented).
+- `tests.yml` — pytest version matrix + darwin + rust-test, per push/PR.
+- `package.yml` — PyPI builds; `build-docs.yml` — docs; `security.yml` — scanning.
+- Codecov for coverage. Known flake: the run can be cancelled at ~10 min; `gh run rerun --failed` is the fix.
